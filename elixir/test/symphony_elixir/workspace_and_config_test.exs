@@ -40,7 +40,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     end
   end
 
-  test "workspace hooks receive the issue and its project through the environment" do
+  test "workspace hooks receive the issue and its bound metadata through the environment" do
     test_root =
       Path.join(
         System.tmp_dir!(),
@@ -61,7 +61,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
       issue = %Issue{
         id: "issue-env-1",
         identifier: "MT-ENV",
-        project: %{id: "project-1", name: "Symphony First Run", slug_id: "1987b1603b42", url: nil}
+        symphony: %{repository: "owner/repo", base: "main", branch: "work", harness: "codex", model: "gpt", effort: "high"}
       }
 
       assert {:ok, workspace} = Workspace.create_for_issue(issue)
@@ -69,18 +69,22 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
       assert File.read!(Path.join(workspace, "after_create.env")) ==
                Enum.join(
                  [
+                   "SYMPHONY_EFFORT=high",
+                   "SYMPHONY_HARNESS=codex",
+                   "SYMPHONY_ISSUE_BASE=main",
+                   "SYMPHONY_ISSUE_BRANCH=work",
                    "SYMPHONY_ISSUE_ID=issue-env-1",
                    "SYMPHONY_ISSUE_IDENTIFIER=MT-ENV",
-                   "SYMPHONY_ISSUE_PROJECT_NAME=Symphony First Run",
-                   "SYMPHONY_ISSUE_PROJECT_SLUG=1987b1603b42"
+                   "SYMPHONY_ISSUE_REPOSITORY=owner/repo",
+                   "SYMPHONY_MODEL_ALIAS=gpt"
                  ],
                  "\n"
                ) <> "\n"
 
-      assert :ok = Workspace.run_before_run_hook(workspace, %Issue{issue | project: nil})
+      assert :ok = Workspace.run_before_run_hook(workspace, issue)
 
       assert File.read!(Path.join(workspace, "before_run.env")) ==
-               "SYMPHONY_ISSUE_ID=issue-env-1\nSYMPHONY_ISSUE_IDENTIFIER=MT-ENV\n"
+               File.read!(Path.join(workspace, "after_create.env"))
 
       assert :ok = Workspace.remove_issue_workspaces(issue)
       assert File.read!(before_remove_env) == "SYMPHONY_ISSUE_IDENTIFIER=MT-ENV\n"
@@ -679,20 +683,18 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     assert_receive {:fetch_issue_states_page, query,
                     %{
                       ids: ^first_batch_ids,
-                      projectSlugs: ["test-project"],
                       first: 50,
                       relationFirst: 50
                     }}
 
     assert query =~ "SymphonyLinearIssuesById"
-    assert query =~ "$projectSlugs: [String!]!"
-    assert query =~ "project: {slugId: {in: $projectSlugs}}"
+    refute query =~ "projectSlugs"
+    assert query =~ "id: {in: $ids}"
     assert query =~ ~r/project \{\s*id\s*name\s*slugId\s*url\s*\}/
 
     assert_receive {:fetch_issue_states_page, ^query,
                     %{
                       ids: ^second_batch_ids,
-                      projectSlugs: ["test-project"],
                       first: 5,
                       relationFirst: 50
                     }}
@@ -1122,13 +1124,13 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
       codex_read_timeout_ms: nil,
       codex_stall_timeout_ms: nil,
       tracker_api_token: nil,
-      tracker_project_slug: nil
+      tracker_delegate: nil
     )
 
     config = Config.settings!()
     assert config.tracker.endpoint == "https://api.linear.app/graphql"
     assert config.tracker.api_key == nil
-    assert config.tracker.project_slug == nil
+    assert config.tracker.delegate == nil
     assert config.tracker.required_labels == []
     assert config.workspace.root == Path.join(System.tmp_dir!(), "symphony_workspaces")
     assert config.worker.max_concurrent_agents_per_host == nil
@@ -1325,7 +1327,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
                  provider: %{
                    endpoint: "https://linear.example.test/graphql",
                    api_key: "provider-token",
-                   project_slug: "provider-project",
+                   delegate: "provider-delegate",
                    extra: %{team: "platform"}
                  }
                }
@@ -1333,15 +1335,14 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
 
     assert settings.tracker.endpoint == "https://linear.example.test/graphql"
     assert settings.tracker.api_key == "provider-token"
-    assert settings.tracker.project_slug == ["provider-project"]
+    assert settings.tracker.delegate == "provider-delegate"
     assert settings.tracker.secret_environment_names == ["LINEAR_API_KEY"]
 
     assert settings.tracker.provider == %{
              "endpoint" => "https://linear.example.test/graphql",
              "api_key" => "provider-token",
-             "project_slug" => "provider-project",
              "assignee" => nil,
-             "delegate" => nil,
+             "delegate" => "provider-delegate",
              "extra" => %{"team" => "platform"}
            }
   end
@@ -1377,32 +1378,19 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     assert enabled.review.state_root == "/var/lib/symphony/review-runs"
   end
 
-  test "linear provider project_slug accepts a list and rejects an empty scope" do
-    assert {:ok, settings} =
-             Schema.parse(%{
-               tracker: %{
-                 kind: "linear",
-                 provider: %{api_key: "token", project_slug: ["first", " second ", "first"]}
-               }
-             })
-
-    assert settings.tracker.project_slug == ["first", "second"]
-    assert settings.tracker.provider["project_slug"] == ["first", " second ", "first"]
-    assert :ok = Config.validate_settings(settings)
-
-    for empty_scope <- [[], [" "], ""] do
-      assert {:ok, empty_settings} =
-               Schema.parse(%{
-                 tracker: %{kind: "linear", provider: %{api_key: "token", project_slug: empty_scope}}
-               })
-
-      assert {:error, :missing_linear_project_slug} = Config.validate_settings(empty_settings)
+  test "Linear rejects obsolete project scope and requires a delegate" do
+    for tracker <- [
+          %{kind: "linear", project_slug: nil},
+          %{kind: "linear", provider: %{project_slug: "old-project"}}
+        ] do
+      assert {:error, {:invalid_workflow_config, message}} = Schema.parse(%{tracker: tracker})
+      assert message =~ "project_slug"
     end
 
-    assert {:error, {:invalid_workflow_config, _message}} =
-             Schema.parse(%{
-               tracker: %{kind: "linear", provider: %{api_key: "token"}, project_slug: ["ok", 7]}
-             })
+    assert {:ok, settings} =
+             Schema.parse(%{tracker: %{kind: "linear", api_key: "token", delegate: ""}})
+
+    assert {:error, :missing_linear_delegate} = Config.validate_settings(settings)
   end
 
   test "linear adapter rejects invalid provider values without crashing config parsing" do
@@ -1410,7 +1398,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
              Schema.parse(%{
                tracker: %{
                  kind: "linear",
-                 provider: %{api_key: 123, project_slug: "project"}
+                 provider: %{api_key: 123, delegate: "test-delegate"}
                }
              })
 
@@ -1421,7 +1409,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
              Schema.parse(%{
                tracker: %{
                  kind: "linear",
-                 provider: %{api_key: "token", project_slug: "project", endpoint: 123}
+                 provider: %{api_key: "token", delegate: "test-delegate", endpoint: 123}
                }
              })
 
@@ -1432,7 +1420,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
              Schema.parse(%{
                tracker: %{
                  kind: "linear",
-                 provider: %{api_key: "token", project_slug: "project", assignee: 123}
+                 provider: %{api_key: "token", delegate: "test-delegate", assignee: 123}
                }
              })
 
@@ -1443,11 +1431,11 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
              Schema.parse(%{
                tracker: %{
                  kind: "linear",
-                 provider: %{api_key: "token", project_slug: "project", delegate: 123}
+                 provider: %{api_key: "token", delegate: 123}
                }
              })
 
-    assert {:error, :invalid_linear_delegate} =
+    assert {:error, :missing_linear_delegate} =
              Config.validate_settings(invalid_delegate_settings)
   end
 

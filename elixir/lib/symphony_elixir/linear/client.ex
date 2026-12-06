@@ -4,15 +4,15 @@ defmodule SymphonyElixir.Linear.Client do
   """
 
   require Logger
-  alias SymphonyElixir.Config
+  alias SymphonyElixir.{Config, IssueMetadata}
   alias SymphonyElixir.Tracker.Issue
 
   @issue_page_size 50
   @max_error_body_log_bytes 1_000
 
   @query """
-  query SymphonyLinearPoll($projectSlugs: [String!]!, $stateNames: [String!]!, $first: Int!, $relationFirst: Int!, $after: String) {
-    issues(filter: {project: {slugId: {in: $projectSlugs}}, state: {name: {in: $stateNames}}}, first: $first, after: $after) {
+  query SymphonyLinearPoll($delegateId: ID!, $stateNames: [String!]!, $first: Int!, $relationFirst: Int!, $after: String) {
+    issues(filter: {delegate: {id: {eq: $delegateId}}, state: {name: {in: $stateNames}}}, first: $first, after: $after) {
       nodes {
         id
         identifier
@@ -65,8 +65,8 @@ defmodule SymphonyElixir.Linear.Client do
   """
 
   @query_by_ids """
-  query SymphonyLinearIssuesById($ids: [ID!]!, $projectSlugs: [String!]!, $first: Int!, $relationFirst: Int!) {
-    issues(filter: {id: {in: $ids}, project: {slugId: {in: $projectSlugs}}}, first: $first) {
+  query SymphonyLinearIssuesById($ids: [ID!]!, $first: Int!, $relationFirst: Int!) {
+    issues(filter: {id: {in: $ids}}, first: $first) {
       nodes {
         id
         identifier
@@ -122,6 +122,23 @@ defmodule SymphonyElixir.Linear.Client do
   }
   """
 
+  @metadata_comments """
+  query SymphonyMetadataComments($id: String!, $after: String) {
+    issue(id: $id) {
+      comments(first: 50, after: $after) {
+        nodes { body }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+  """
+
+  @comment_create """
+  mutation SymphonyMetadataRejection($issueId: String!, $body: String!) {
+    commentCreate(input: {issueId: $issueId, body: $body}) { success }
+  }
+  """
+
   @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_issues_by_states(state_names) when is_list(state_names) do
     normalized_states = Enum.map(state_names, &to_string/1) |> Enum.uniq()
@@ -131,9 +148,9 @@ defmodule SymphonyElixir.Linear.Client do
         {:ok, []}
 
       states ->
-        with {:ok, tracker} <- configured_tracker_for_read(),
+        with :ok <- validate_tracker_for_read(),
              {:ok, routing_filters} <- routing_filters() do
-          do_fetch_by_states(tracker.project_slug, states, routing_filters)
+          do_fetch_by_states(states, routing_filters)
         end
     end
   end
@@ -147,10 +164,51 @@ defmodule SymphonyElixir.Linear.Client do
         {:ok, []}
 
       ids ->
-        with {:ok, tracker} <- configured_tracker_for_read(),
+        with :ok <- validate_tracker_for_read(),
              {:ok, routing_filters} <- routing_filters() do
-          do_fetch_issue_states(ids, tracker.project_slug, routing_filters)
+          do_fetch_issue_states(ids, routing_filters, &graphql/2)
         end
+    end
+  end
+
+  @spec post_metadata_rejection(String.t(), String.t(), term()) :: :ok | {:error, term()}
+  def post_metadata_rejection(issue_id, marker, reason) do
+    with {:ok, false} <- metadata_rejection_posted?(issue_id, marker, nil) do
+      body = marker <> "\n\nSymphony could not dispatch this issue. " <> format_metadata_error(reason)
+
+      case graphql(@comment_create, %{issueId: issue_id, body: body}) do
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true}}}} -> :ok
+        {:ok, _response} -> {:error, :metadata_comment_create_failed}
+        {:error, _reason} = error -> error
+      end
+    else
+      {:ok, true} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp format_metadata_error(reason) when is_binary(reason), do: reason
+  defp format_metadata_error(reason), do: inspect(reason)
+
+  defp metadata_rejection_posted?(issue_id, marker, cursor) do
+    case graphql(@metadata_comments, %{id: issue_id, after: cursor}) do
+      {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => comments, "pageInfo" => %{"hasNextPage" => has_next_page, "endCursor" => end_cursor}}}}}}
+      when is_list(comments) ->
+        if IssueMetadata.comment_already_posted?(comments, marker) do
+          {:ok, true}
+        else
+          case next_page_cursor(%{has_next_page: has_next_page, end_cursor: end_cursor}) do
+            {:ok, next} when next != cursor -> metadata_rejection_posted?(issue_id, marker, next)
+            :done -> {:ok, false}
+            _ -> {:error, :invalid_metadata_comment_cursor}
+          end
+        end
+
+      {:ok, _response} ->
+        {:error, :metadata_comment_read_failed}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -237,18 +295,19 @@ defmodule SymphonyElixir.Linear.Client do
         {:ok, []}
 
       ids ->
-        do_fetch_issue_states(ids, ["test-project"], nil, graphql_fun)
+        do_fetch_issue_states(ids, nil, graphql_fun)
     end
   end
 
-  defp do_fetch_by_states(project_slugs, state_names, assignee_filter) do
-    do_fetch_by_states_page(project_slugs, state_names, assignee_filter, nil, [])
+  defp do_fetch_by_states(state_names, routing_filters) do
+    [delegate_id] = MapSet.to_list(routing_filters.delegate.match_values)
+    do_fetch_by_states_page(delegate_id, state_names, routing_filters, nil, [])
   end
 
-  defp do_fetch_by_states_page(project_slugs, state_names, assignee_filter, after_cursor, acc_issues) do
+  defp do_fetch_by_states_page(delegate_id, state_names, assignee_filter, after_cursor, acc_issues) do
     with {:ok, body} <-
            graphql(@query, %{
-             projectSlugs: project_slugs,
+             delegateId: delegate_id,
              stateNames: state_names,
              first: @issue_page_size,
              relationFirst: @issue_page_size,
@@ -259,7 +318,7 @@ defmodule SymphonyElixir.Linear.Client do
 
       case next_page_cursor(page_info) do
         {:ok, next_cursor} ->
-          do_fetch_by_states_page(project_slugs, state_names, assignee_filter, next_cursor, updated_acc)
+          do_fetch_by_states_page(delegate_id, state_names, assignee_filter, next_cursor, updated_acc)
 
         :done ->
           {:ok, finalize_paginated_issues(updated_acc)}
@@ -276,29 +335,24 @@ defmodule SymphonyElixir.Linear.Client do
 
   defp finalize_paginated_issues(acc_issues) when is_list(acc_issues), do: Enum.reverse(acc_issues)
 
-  defp do_fetch_issue_states(ids, project_slugs, assignee_filter) do
-    do_fetch_issue_states(ids, project_slugs, assignee_filter, &graphql/2)
-  end
-
-  defp do_fetch_issue_states(ids, project_slugs, assignee_filter, graphql_fun)
-       when is_list(ids) and is_list(project_slugs) and is_function(graphql_fun, 2) do
+  defp do_fetch_issue_states(ids, assignee_filter, graphql_fun)
+       when is_list(ids) and is_function(graphql_fun, 2) do
     issue_order_index = issue_order_index(ids)
-    do_fetch_issue_states_page(ids, project_slugs, assignee_filter, graphql_fun, [], issue_order_index)
+    do_fetch_issue_states_page(ids, assignee_filter, graphql_fun, [], issue_order_index)
   end
 
-  defp do_fetch_issue_states_page([], _project_slugs, _assignee_filter, _graphql_fun, acc_issues, issue_order_index) do
+  defp do_fetch_issue_states_page([], _assignee_filter, _graphql_fun, acc_issues, issue_order_index) do
     acc_issues
     |> finalize_paginated_issues()
     |> sort_issues_by_requested_ids(issue_order_index)
     |> then(&{:ok, &1})
   end
 
-  defp do_fetch_issue_states_page(ids, project_slugs, assignee_filter, graphql_fun, acc_issues, issue_order_index) do
+  defp do_fetch_issue_states_page(ids, assignee_filter, graphql_fun, acc_issues, issue_order_index) do
     {batch_ids, rest_ids} = Enum.split(ids, @issue_page_size)
 
     case graphql_fun.(@query_by_ids, %{
            ids: batch_ids,
-           projectSlugs: project_slugs,
            first: length(batch_ids),
            relationFirst: @issue_page_size
          }) do
@@ -308,7 +362,6 @@ defmodule SymphonyElixir.Linear.Client do
 
           do_fetch_issue_states_page(
             rest_ids,
-            project_slugs,
             assignee_filter,
             graphql_fun,
             updated_acc,
@@ -597,14 +650,8 @@ defmodule SymphonyElixir.Linear.Client do
   defp build_routing_filter(nil), do: {:ok, nil}
   defp build_routing_filter(value) when is_binary(value), do: build_assignee_filter(value)
 
-  defp configured_tracker_for_read do
-    tracker = Config.settings!().tracker
-
-    cond do
-      is_nil(tracker.api_key) -> {:error, :missing_linear_api_token}
-      not (is_list(tracker.project_slug) and tracker.project_slug != []) -> {:error, :missing_linear_project_slug}
-      true -> {:ok, tracker}
-    end
+  defp validate_tracker_for_read do
+    SymphonyElixir.Linear.Adapter.validate_config(Config.settings!().tracker)
   end
 
   defp build_assignee_filter(assignee) when is_binary(assignee) do

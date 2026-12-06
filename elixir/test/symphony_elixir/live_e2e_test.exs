@@ -55,6 +55,7 @@ defmodule SymphonyElixir.LiveE2ETest do
     $projectId: String!
     $title: String!
     $description: String!
+    $delegateId: String!
     $stateId: String
   ) {
     issueCreate(
@@ -64,6 +65,7 @@ defmodule SymphonyElixir.LiveE2ETest do
         title: $title
         description: $description
         stateId: $stateId
+        delegateId: $delegateId
       }
     ) {
       success
@@ -190,6 +192,8 @@ defmodule SymphonyElixir.LiveE2ETest do
   end
 
   defp create_issue!(team_id, project_id, state_id, title) do
+    viewer = graphql_data!("query SymphonyLiveViewer { viewer { id } }", %{})["viewer"]
+
     issue =
       @create_issue_mutation
       |> graphql_data!(%{
@@ -197,6 +201,7 @@ defmodule SymphonyElixir.LiveE2ETest do
         projectId: project_id,
         title: title,
         description: title,
+        delegateId: viewer["id"],
         stateId: state_id
       })
       |> fetch_successful_entity!("issueCreate", "issue")
@@ -446,6 +451,9 @@ defmodule SymphonyElixir.LiveE2ETest do
 
     File.mkdir_p!(workflow_root)
 
+    Application.put_env(:symphony_elixir, :issue_metadata_validator, fn _ -> {:ok, nil} end)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :issue_metadata_validator) end)
+
     try do
       if is_pid(runtime_pid) do
         assert :ok =
@@ -459,7 +467,7 @@ defmodule SymphonyElixir.LiveE2ETest do
 
       write_workflow_file!(workflow_file,
         tracker_api_token: "$LINEAR_API_KEY",
-        tracker_project_slug: "bootstrap",
+        tracker_delegate: "me",
         workspace_root: worker_setup.workspace_root,
         worker_ssh_hosts: worker_setup.ssh_worker_hosts,
         codex_command: worker_setup.codex_command,
@@ -489,7 +497,7 @@ defmodule SymphonyElixir.LiveE2ETest do
 
         write_workflow_file!(workflow_file,
           tracker_api_token: "$LINEAR_API_KEY",
-          tracker_project_slug: project["slugId"],
+          tracker_delegate: "me",
           tracker_active_states: active_state_names(team),
           tracker_terminal_states: terminal_states,
           workspace_root: worker_setup.workspace_root,

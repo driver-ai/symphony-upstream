@@ -14,7 +14,7 @@ defmodule SymphonyElixir.ReviewConfigTest do
     {:ok, settings} =
       Schema.parse(%{
         "review" => Map.take(review, [:enabled, :executable, :state_root]),
-        "tracker" => %{"kind" => "linear", "api_key" => "test-token", "project_slug" => "project"},
+        "tracker" => %{"kind" => "linear", "api_key" => "test-token", "delegate" => "test-delegate"},
         "workspace" => %{"root" => review.workspace},
         "codex" => %{"thread_sandbox" => "workspace-write"}
       })
@@ -26,24 +26,10 @@ defmodule SymphonyElixir.ReviewConfigTest do
   test "review schema rejects invalid types before path validation" do
     assert {:error, _} = Schema.parse(%{review: %{enabled: "invalid"}})
     assert {:error, _} = Schema.parse(%{review: %{enabled: true, executable: 42, state_root: []}})
-    {:ok, invalid_provider} = Schema.parse(%{tracker: %{kind: "linear", provider: %{api_key: "token", project_slug: 42}}})
-    assert {:error, :missing_linear_project_slug} = Config.validate_settings(invalid_provider)
-  end
 
-  test "project scope type supports Ecto storage round trips and rejects invalid scalars" do
-    type = Schema.StringOrList
-    assert Ecto.Type.type(type) == {:array, :string}
-    assert Ecto.Type.embed_as(type, :json) == :self
+    assert {:error, {:invalid_workflow_config, message}} = Schema.parse(%{tracker: %{kind: "linear", provider: %{api_key: "token", project_slug: 42}}})
 
-    for value <- ["one", ["one", "two"]] do
-      assert {:ok, ^value} = Ecto.Type.cast(type, value)
-      assert {:ok, ^value} = Ecto.Type.dump(type, value)
-      assert {:ok, ^value} = Ecto.Type.load(type, value)
-    end
-
-    assert :error = Ecto.Type.cast(type, 42)
-    assert :error = Ecto.Type.dump(type, 42)
-    assert :error = Ecto.Type.load(type, 42)
+    assert message =~ "project_slug"
   end
 
   test "valid installed configuration is accepted; disabled mode preserves unsupported deployments", c do

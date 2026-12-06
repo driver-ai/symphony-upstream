@@ -58,7 +58,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_kind: "linear",
       tracker_api_token: "session-token",
-      tracker_project_slug: "session-project"
+      tracker_delegate: "session-delegate"
     )
 
     binding = BoundDynamicTool.bind()
@@ -82,7 +82,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert_received {:bound_linear_client_called, "query Viewer { viewer { id } }", %{}, [tracker_settings: tracker_settings]}
 
     assert tracker_settings.api_key == "session-token"
-    assert tracker_settings.project_slug == ["session-project"]
+    assert tracker_settings.delegate == "session-delegate"
     assert response["success"] == true
   end
 

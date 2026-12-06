@@ -53,13 +53,16 @@ defmodule SymphonyElixir.Tracker do
     settings = Config.settings!()
     tracker_settings = settings.tracker
     adapter = adapter_for_settings!(tracker_settings)
-    {repository, repository_error} = bind_review_repository(settings.review, issue, capture_repository(workspace))
+    metadata = if is_map(issue), do: Map.get(issue, :symphony)
+    repository = if metadata, do: metadata.repository, else: capture_repository(workspace)
+    {repository, repository_error} = bind_review_repository(settings.review, issue, repository)
 
     %{
       adapter: adapter,
       tracker_settings: tracker_settings,
       review: settings.review,
       repository: repository,
+      base: metadata && metadata.base,
       review_repository_error: repository_error,
       tool_specs: adapter_agent_tool_specs(adapter, settings.review),
       secret_environment_names: adapter_secret_environment_names(adapter, tracker_settings)
@@ -81,6 +84,7 @@ defmodule SymphonyElixir.Tracker do
       |> Keyword.put(:tracker_settings, tracker_settings)
       |> Keyword.put(:review, binding[:review])
       |> Keyword.put(:repository, binding[:repository])
+      |> Keyword.put(:base, binding[:base])
       |> Keyword.put(:review_repository_error, binding[:review_repository_error])
     )
   end

@@ -18,6 +18,7 @@ defmodule SymphonyElixir.ReviewOperation do
           required(:issue) => map(),
           required(:workspace) => Path.t(),
           required(:repository) => String.t(),
+          optional(:base) => String.t() | nil,
           required(:thread_id) => String.t(),
           required(:session_id) => String.t()
         }
@@ -127,7 +128,7 @@ defmodule SymphonyElixir.ReviewOperation do
   end
 
   defp coalesce_bound(active, context, review, from, state) do
-    if active.review == review and active.context.repository == context.repository and active.context.workspace == context.workspace,
+    if active.review == review and active.context.repository == context.repository and Map.get(active.context, :base) == Map.get(context, :base) and active.context.workspace == context.workspace,
       do: coalesce(active, from, state),
       else: {:reply, {:error, :review_session_binding_mismatch}, state}
   end
@@ -292,7 +293,7 @@ defmodule SymphonyElixir.ReviewOperation do
          "run_id" => run_id,
          "retry" => effective_retry,
          "issue" => context.issue,
-         "execution" => Map.take(context, [:workspace, :repository, :thread_id, :session_id]),
+         "execution" => Map.take(context, [:workspace, :repository, :base, :thread_id, :session_id]),
          "state_root" => review.state_root
        }}
     end

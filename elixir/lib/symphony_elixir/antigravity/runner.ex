@@ -34,14 +34,14 @@ defmodule SymphonyElixir.Antigravity.Runner do
     bridge_opts = opts |> Keyword.put(:context, context) |> Keyword.put(:require_process_binding, true)
 
     with {:ok, bridge} <- McpBridge.start(binding, bridge_opts) do
-      start_with_bridge(bridge, workspace, settings.command, model_alias, binding, thread_id)
+      start_with_bridge(bridge, workspace, settings.command, model_alias, binding, thread_id, get_in(Map.get(issue, :symphony) || %{}, [:effort]))
     end
   end
 
-  defp start_with_bridge(bridge, workspace, command, model_alias, binding, thread_id) do
+  defp start_with_bridge(bridge, workspace, command, model_alias, binding, thread_id, effort) do
     case install_mcp_config(workspace, bridge) do
       {:ok, config_path, previous_config} ->
-        start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id)
+        start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id, effort)
 
       error ->
         McpBridge.stop(bridge)
@@ -49,8 +49,8 @@ defmodule SymphonyElixir.Antigravity.Runner do
     end
   end
 
-  defp start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id) do
-    case start_port(workspace, command, model_alias, binding) do
+  defp start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id, effort) do
+    case start_port(workspace, command, model_alias, binding, effort) do
       {:ok, port} ->
         os_pid = port_os_pid(port)
         :ok = McpBridge.authorize_process(bridge, os_pid)
@@ -94,7 +94,7 @@ defmodule SymphonyElixir.Antigravity.Runner do
     :ok
   end
 
-  defp start_port(workspace, command, model_alias, binding) do
+  defp start_port(workspace, command, model_alias, binding, effort) do
     executable = System.find_executable("bash")
 
     if executable do
@@ -111,7 +111,7 @@ defmodule SymphonyElixir.Antigravity.Runner do
           cd: String.to_charlist(workspace),
           env:
             Enum.map(secret_env, &{String.to_charlist(&1), false}) ++
-              [{~c"SYMPHONY_HARNESS", ~c"antigravity"}, {~c"SYMPHONY_MODEL_ALIAS", String.to_charlist(model_alias)}],
+              [{~c"SYMPHONY_HARNESS", ~c"antigravity"}, {~c"SYMPHONY_MODEL_ALIAS", String.to_charlist(model_alias)}, {~c"SYMPHONY_EFFORT", String.to_charlist(effort || "")}],
           line: @line_bytes
         ])
 

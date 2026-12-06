@@ -40,37 +40,6 @@ defmodule SymphonyElixir.Config.Schema do
     def dump(_value), do: :error
   end
 
-  defmodule StringOrList do
-    @moduledoc false
-    @behaviour Ecto.Type
-
-    @spec type() :: {:array, :string}
-    def type, do: {:array, :string}
-
-    @spec embed_as(term()) :: :self
-    def embed_as(_format), do: :self
-
-    @spec equal?(term(), term()) :: boolean()
-    def equal?(left, right), do: left == right
-
-    @spec cast(term()) :: {:ok, String.t() | [String.t()]} | :error
-    def cast(value) when is_binary(value), do: {:ok, value}
-
-    def cast(values) when is_list(values) do
-      if Enum.all?(values, &is_binary/1), do: {:ok, values}, else: :error
-    end
-
-    def cast(_value), do: :error
-
-    @spec load(term()) :: {:ok, String.t() | [String.t()]} | :error
-    def load(value) when is_binary(value) or is_list(value), do: {:ok, value}
-    def load(_value), do: :error
-
-    @spec dump(term()) :: {:ok, String.t() | [String.t()]} | :error
-    def dump(value) when is_binary(value) or is_list(value), do: {:ok, value}
-    def dump(_value), do: :error
-  end
-
   defmodule Tracker do
     @moduledoc false
     use Ecto.Schema
@@ -82,8 +51,6 @@ defmodule SymphonyElixir.Config.Schema do
       field(:kind, :string)
       field(:endpoint, :string)
       field(:api_key, :string)
-      # Written as one slug or a list; finalize_settings/1 always stores a list.
-      field(:project_slug, SymphonyElixir.Config.Schema.StringOrList)
       field(:assignee, :string)
       field(:delegate, :string)
       field(:provider, :map, default: %{})
@@ -102,7 +69,6 @@ defmodule SymphonyElixir.Config.Schema do
           :kind,
           :endpoint,
           :api_key,
-          :project_slug,
           :assignee,
           :delegate,
           :provider,
@@ -118,6 +84,7 @@ defmodule SymphonyElixir.Config.Schema do
         |> Enum.uniq()
       end)
     end
+
   end
 
   defmodule Polling do
@@ -346,7 +313,6 @@ defmodule SymphonyElixir.Config.Schema do
     @primary_key false
     embedded_schema do
       field(:command, :string)
-      field(:default_model, :string)
       field(:stall_timeout_ms, :integer, default: 300_000)
       field(:external_sandbox_attested, :boolean, default: false)
     end
@@ -354,13 +320,10 @@ defmodule SymphonyElixir.Config.Schema do
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
     def changeset(schema, attrs) do
       schema
-      |> cast(attrs, [:command, :default_model, :stall_timeout_ms, :external_sandbox_attested], empty_values: [])
+      |> cast(attrs, [:command, :stall_timeout_ms, :external_sandbox_attested], empty_values: [])
       |> validate_required([:command, :stall_timeout_ms])
       |> validate_change(:command, fn :command, command ->
         if String.trim(command) == "", do: [command: "can't be blank"], else: []
-      end)
-      |> validate_change(:default_model, fn :default_model, model ->
-        if is_binary(model) and String.trim(model) == "", do: [default_model: "can't be blank"], else: []
       end)
       |> validate_number(:stall_timeout_ms, greater_than: 0)
     end
@@ -444,19 +407,28 @@ defmodule SymphonyElixir.Config.Schema do
 
   @spec parse(map()) :: {:ok, %__MODULE__{}} | {:error, {:invalid_workflow_config, String.t()}}
   def parse(config) when is_map(config) do
-    config
-    |> normalize_keys()
-    |> drop_nil_values()
-    |> changeset()
-    |> apply_action(:validate)
-    |> case do
-      {:ok, settings} ->
-        {:ok, finalize_settings(settings)}
+    config = normalize_keys(config)
 
-      {:error, changeset} ->
-        {:error, {:invalid_workflow_config, format_errors(changeset)}}
+    if obsolete_linear_project_scope?(config["tracker"]) do
+      {:error, {:invalid_workflow_config, "tracker.project_slug is unsupported for Linear trackers; configure delegate"}}
+    else
+      config
+      |> drop_nil_values()
+      |> changeset()
+      |> apply_action(:validate)
+      |> case do
+        {:ok, settings} -> {:ok, finalize_settings(settings)}
+        {:error, changeset} -> {:error, {:invalid_workflow_config, format_errors(changeset)}}
+      end
     end
   end
+
+  defp obsolete_linear_project_scope?(%{"kind" => "linear"} = tracker) do
+    provider = tracker["provider"]
+    Map.has_key?(tracker, "project_slug") or (is_map(provider) and Map.has_key?(provider, "project_slug"))
+  end
+
+  defp obsolete_linear_project_scope?(_tracker), do: false
 
   @spec resolve_turn_sandbox_policy(%__MODULE__{}, Path.t() | nil) :: map()
   def resolve_turn_sandbox_policy(settings, workspace \\ nil) do
@@ -560,7 +532,6 @@ defmodule SymphonyElixir.Config.Schema do
             provider
             |> Map.put_new("endpoint", settings.tracker.endpoint || @linear_endpoint)
             |> Map.put_new("api_key", settings.tracker.api_key)
-            |> Map.put_new("project_slug", settings.tracker.project_slug)
             |> Map.put_new("assignee", settings.tracker.assignee)
             |> Map.put_new("delegate", settings.tracker.delegate)
 
@@ -601,7 +572,6 @@ defmodule SymphonyElixir.Config.Schema do
       settings.tracker
       | endpoint: Map.get(provider, "endpoint", settings.tracker.endpoint),
         api_key: api_key,
-        project_slug: normalize_project_slugs(Map.get(provider, "project_slug", settings.tracker.project_slug)),
         assignee: assignee,
         delegate: delegate,
         provider: provider,
@@ -635,21 +605,6 @@ defmodule SymphonyElixir.Config.Schema do
 
   defp normalize_optional_map(nil), do: nil
   defp normalize_optional_map(value) when is_map(value), do: normalize_keys(value)
-
-  # `project_slug` may be written as one slug or a list; adapters read a list of trimmed, non-blank,
-  # unique slugs. `nil` means unset and `[]` means nothing usable was given.
-  defp normalize_project_slugs(nil), do: nil
-  defp normalize_project_slugs(value) when is_binary(value), do: normalize_project_slugs([value])
-
-  defp normalize_project_slugs(values) when is_list(values) do
-    values
-    |> Enum.filter(&is_binary/1)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-  end
-
-  defp normalize_project_slugs(_value), do: nil
 
   defp normalize_key(value) when is_atom(value), do: Atom.to_string(value)
   defp normalize_key(value), do: to_string(value)
