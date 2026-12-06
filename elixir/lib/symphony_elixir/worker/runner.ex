@@ -81,7 +81,8 @@ defmodule SymphonyElixir.Worker.Runner do
          kill when is_binary(kill) <- System.find_executable("kill"),
          {:ok, bridge} <- McpBridge.start(binding, opts) do
       try do
-        run_with_bridge(session, prompt, issue, binding, bridge, id, {bash, kill}, on_message, owner_monitor)
+        request = worker_request(session, prompt, issue, bridge, id)
+        run_with_bridge(session, request, binding, bridge, {bash, kill}, on_message, owner_monitor)
       after
         McpBridge.stop(bridge)
       end
@@ -91,8 +92,8 @@ defmodule SymphonyElixir.Worker.Runner do
     end
   end
 
-  defp run_with_bridge(session, prompt, issue, binding, bridge, id, {bash, kill}, on_message, owner_monitor) do
-    request = %{
+  defp worker_request(session, prompt, issue, bridge, id) do
+    %{
       "invocation_id" => id,
       "harness" => session.harness,
       "model" => session.model,
@@ -102,7 +103,9 @@ defmodule SymphonyElixir.Worker.Runner do
       "prompt" => prompt,
       "tool_bridge" => %{url: bridge.url, token: bridge.token}
     }
+  end
 
+  defp run_with_bridge(session, request, binding, bridge, {bash, kill}, on_message, owner_monitor) do
     port = open_port(bash, session, request, binding.secret_environment_names)
 
     case Port.info(port, :os_pid) do
@@ -115,7 +118,7 @@ defmodule SymphonyElixir.Worker.Runner do
           await_event(%{
             port: port,
             bridge: bridge,
-            id: id,
+            id: request["invocation_id"],
             session: session,
             owner_monitor: owner_monitor,
             on_message: on_message,

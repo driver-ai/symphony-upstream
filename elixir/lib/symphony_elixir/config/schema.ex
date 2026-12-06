@@ -199,6 +199,14 @@ defmodule SymphonyElixir.Config.Schema do
 
     @primary_key false
     @timeouts [:stall_timeout_ms, :heartbeat_timeout_ms, :turn_timeout_ms, :stop_grace_ms]
+    @fields [
+      :ssh_hosts,
+      :max_concurrent_agents_per_host,
+      :command,
+      :default_harness,
+      :default_model,
+      :external_sandbox_attested
+    ]
 
     embedded_schema do
       field(:ssh_hosts, {:array, :string}, default: [])
@@ -219,11 +227,9 @@ defmodule SymphonyElixir.Config.Schema do
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
     def changeset(schema, attrs) do
-      fields = [:ssh_hosts, :max_concurrent_agents_per_host, :command, :default_harness, :default_model, :external_sandbox_attested]
-
       changeset =
         schema
-        |> cast(attrs, fields ++ @timeouts, empty_values: [])
+        |> cast(attrs, @fields ++ @timeouts, empty_values: [])
         |> validate_number(:max_concurrent_agents_per_host, greater_than: 0)
         |> validate_format(:command, ~r/\S/)
         |> validate_format(:default_model, ~r/\S/)
