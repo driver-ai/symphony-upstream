@@ -187,8 +187,10 @@ Fields:
 - `project` (object or null)
   - The provider container the issue was read from, when the adapter's scope has one. Contains
     `id` (string), `name` (string or null), `slug_id` (string or null), and `url` (string or null).
-  - Context for prompt rendering and workspace hooks, never a validity requirement: an adapter
-    without a container concept sets `null`.
+  - Optional context for prompt rendering. An adapter without a container concept sets `null`.
+- `symphony` (object or null)
+  - Host-validated issue metadata bound before dispatch. Supplies repository, base, branch,
+    harness, model, and effort to workspace hooks and agent execution when present.
 - `labels` (list of strings)
   - Normalized to lowercase.
 - `blocked_by` (list of blocker refs)
@@ -705,16 +707,20 @@ Important nuance:
 - After each normal turn completion, the worker re-checks the tracker issue state.
 - If the issue is still in an active state, the worker SHOULD start another turn on the same live
   coding-agent thread in the same workspace, up to `agent.max_turns`.
-- A single supported `model:gemini-4-*` label MAY select the optional Antigravity harness. A
-  supported label combined with another `model:*` label, or without Antigravity configuration,
-  MUST fail explicitly. Unrelated model labels remain on the Codex path.
+- Linear candidate polls MUST filter by configured delegate and active states. Refreshes by
+  issue ID MUST detect delegate changes even after an issue leaves the candidate poll.
+- The host MUST validate Linear issue metadata before dispatch. A rejected description MUST
+  leave the issue state unchanged and produce at most one marker-bearing rejection comment
+  for the same description hash. An edited description is eligible for validation again.
+- The validated harness selects Codex, Antigravity, or a configured external worker. If the
+  harness is omitted, use Codex. Preserve the binding throughout the worker session.
 - The extension accepts `antigravity.command` (a required non-empty shell command),
   `antigravity.stall_timeout_ms` (a positive integer, default `300000`), and
   `antigravity.external_sandbox_attested` (a boolean, default `false`). When review is enabled,
   Antigravity routing MUST fail closed unless the attestation is true. A true value is the
   operator's assertion that `antigravity.command` applies OS-level filesystem confinement so the
   worker cannot access `review.state_root` or paths outside the issue workspace, including when
-  Antigravity permission checks are skipped. When `antigravity` is absent, every issue uses Codex.
+  Antigravity permission checks are skipped.
 - The first turn SHOULD use the full rendered task prompt.
 - Continuation turns SHOULD send only continuation guidance to the existing thread, not resend the
   original task prompt that is already present in thread history.

@@ -18,7 +18,7 @@ defmodule SymphonyElixir.IssueMetadata do
            Application.get_env(:symphony_elixir, :issue_metadata_validator)
          end) do
       validator when is_function(validator, 1) -> validator.(issue)
-      nil when required? -> validate_on_host(issue, review.executable)
+      nil when required? -> validate_on_host(issue, review.executable, Keyword.get(opts, :timeout_ms, @timeout_ms))
       nil -> {:ok, issue.symphony}
     end
   end
@@ -52,9 +52,9 @@ defmodule SymphonyElixir.IssueMetadata do
   defp present?(value), do: is_binary(value) and String.trim(value) != ""
   defp optional_string?(value), do: is_nil(value) or present?(value)
 
-  defp validate_on_host(_issue, nil), do: {:error, "Host metadata validator executable is unset"}
+  defp validate_on_host(_issue, nil, _timeout_ms), do: {:error, "Host metadata validator executable is unset"}
 
-  defp validate_on_host(issue, executable) do
+  defp validate_on_host(issue, executable, timeout_ms) do
     input = Jason.encode!(%{issue_id: issue.id, identifier: issue.identifier, description: issue.description})
     directory = Path.join(System.tmp_dir!(), "symphony-metadata-" <> Base.url_encode64(:crypto.strong_rand_bytes(18)))
     path = Path.join(directory, "issue.json")
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.IssueMetadata do
       try do
         with :ok <- File.chmod(directory, 0o700),
              :ok <- File.write(path, input, [:exclusive]) do
-          run_validator(executable, path)
+          run_validator(executable, path, timeout_ms)
         end
       after
         File.rm_rf(directory)
@@ -71,7 +71,7 @@ defmodule SymphonyElixir.IssueMetadata do
     end
   end
 
-  defp run_validator(executable, path) do
+  defp run_validator(executable, path, timeout_ms) do
     port =
       Port.open(
         {:spawn_executable, System.find_executable("sh")},
@@ -79,7 +79,7 @@ defmodule SymphonyElixir.IssueMetadata do
       )
 
     try do
-      receive_output(port, "", System.monotonic_time(:millisecond) + @timeout_ms)
+      receive_output(port, "", System.monotonic_time(:millisecond) + timeout_ms)
     after
       if Port.info(port), do: Port.close(port)
     end

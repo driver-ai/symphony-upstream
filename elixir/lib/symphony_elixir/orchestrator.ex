@@ -8,6 +8,7 @@ defmodule SymphonyElixir.Orchestrator do
   import Bitwise, only: [<<<: 2]
 
   alias SymphonyElixir.{AgentRunner, Config, IssueMetadata, StatusDashboard, Tracker, Workspace}
+  alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.Tracker.Issue
 
   @continuation_retry_delay_ms 1_000
@@ -1078,7 +1079,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp post_metadata_rejection(issue, marker, reason) do
     case Config.settings!().tracker.kind do
-      "linear" -> SymphonyElixir.Linear.Client.post_metadata_rejection(issue.id, marker, reason)
+      "linear" -> Client.post_metadata_rejection(issue.id, marker, reason)
       _ -> :ok
     end
   end

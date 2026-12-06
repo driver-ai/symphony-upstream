@@ -34,6 +34,9 @@ help with the setup:
 The reference runtime supports local external harness launchers over a versioned JSONL contract.
 See [External workers](elixir/README.md#external-workers).
 
+The Elixir runtime discovers delegated Linear issues across teams and projects and uses validated
+issue metadata to select the repository and worker harness.
+
 The reference runtime also supports an opt-in installed review-runner gate for local Linear
 workflows, including explicit per-role retry with durable recovery of the same decision after restart.
 Its versioned contract is documented in

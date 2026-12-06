@@ -5,6 +5,7 @@ defmodule SymphonyElixir.Linear.Client do
 
   require Logger
   alias SymphonyElixir.{Config, IssueMetadata}
+  alias SymphonyElixir.Linear.Adapter
   alias SymphonyElixir.Tracker.Issue
 
   @issue_page_size 50
@@ -173,16 +174,19 @@ defmodule SymphonyElixir.Linear.Client do
 
   @spec post_metadata_rejection(String.t(), String.t(), term()) :: :ok | {:error, term()}
   def post_metadata_rejection(issue_id, marker, reason) do
-    with {:ok, false} <- metadata_rejection_posted?(issue_id, marker, nil) do
-      body = marker <> "\n\nSymphony could not dispatch this issue. " <> format_metadata_error(reason)
-
-      case graphql(@comment_create, %{issueId: issue_id, body: body}) do
-        {:ok, %{"data" => %{"commentCreate" => %{"success" => true}}}} -> :ok
-        {:ok, _response} -> {:error, :metadata_comment_create_failed}
-        {:error, _reason} = error -> error
-      end
-    else
+    case metadata_rejection_posted?(issue_id, marker, nil) do
       {:ok, true} -> :ok
+      {:ok, false} -> create_metadata_rejection(issue_id, marker, reason)
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp create_metadata_rejection(issue_id, marker, reason) do
+    body = marker <> "\n\nSymphony could not dispatch this issue. " <> format_metadata_error(reason)
+
+    case graphql(@comment_create, %{issueId: issue_id, body: body}) do
+      {:ok, %{"data" => %{"commentCreate" => %{"success" => true}}}} -> :ok
+      {:ok, _response} -> {:error, :metadata_comment_create_failed}
       {:error, _reason} = error -> error
     end
   end
@@ -194,21 +198,25 @@ defmodule SymphonyElixir.Linear.Client do
     case graphql(@metadata_comments, %{id: issue_id, after: cursor}) do
       {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => comments, "pageInfo" => %{"hasNextPage" => has_next_page, "endCursor" => end_cursor}}}}}}
       when is_list(comments) ->
-        if IssueMetadata.comment_already_posted?(comments, marker) do
-          {:ok, true}
-        else
-          case next_page_cursor(%{has_next_page: has_next_page, end_cursor: end_cursor}) do
-            {:ok, next} when next != cursor -> metadata_rejection_posted?(issue_id, marker, next)
-            :done -> {:ok, false}
-            _ -> {:error, :invalid_metadata_comment_cursor}
-          end
-        end
+        page_info = %{has_next_page: has_next_page, end_cursor: end_cursor}
+
+        if IssueMetadata.comment_already_posted?(comments, marker),
+          do: {:ok, true},
+          else: metadata_rejection_next_page(issue_id, marker, cursor, page_info)
 
       {:ok, _response} ->
         {:error, :metadata_comment_read_failed}
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  defp metadata_rejection_next_page(issue_id, marker, cursor, page_info) do
+    case next_page_cursor(page_info) do
+      {:ok, next} when next != cursor -> metadata_rejection_posted?(issue_id, marker, next)
+      :done -> {:ok, false}
+      _ -> {:error, :invalid_metadata_comment_cursor}
     end
   end
 
@@ -651,7 +659,7 @@ defmodule SymphonyElixir.Linear.Client do
   defp build_routing_filter(value) when is_binary(value), do: build_assignee_filter(value)
 
   defp validate_tracker_for_read do
-    SymphonyElixir.Linear.Adapter.validate_config(Config.settings!().tracker)
+    Adapter.validate_config(Config.settings!().tracker)
   end
 
   defp build_assignee_filter(assignee) when is_binary(assignee) do

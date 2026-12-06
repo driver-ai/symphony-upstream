@@ -81,6 +81,19 @@ defmodule SymphonyElixir.IssueMetadataTest do
     assert {:error, "Host validator exited with status 1: missing Symphony metadata"} = IssueMetadata.validate(%{issue | description: "invalid"}, review)
   end
 
+  test "host failures are bounded and mapped to errors" do
+    root = Path.dirname(Workflow.workflow_file_path())
+    executable = Path.join(root, "validator")
+    File.write!(executable, "#!/bin/sh\nhead -c 70000 /dev/zero\n")
+    File.chmod!(executable, 0o700)
+
+    issue = %Issue{}
+    review = %{enabled: true, executable: executable}
+    assert {:error, "Host validator output exceeded the size limit"} = IssueMetadata.validate(issue, review)
+    assert {:error, "Host validator timed out"} = IssueMetadata.validate(issue, review, timeout_ms: 0)
+    assert {:error, _reason} = IssueMetadata.validate(issue, %{review | executable: 123})
+  end
+
   test "non-review validators can use fixture metadata or explicitly require the host" do
     issue = %Issue{symphony: @metadata}
     review = %{enabled: false, executable: nil}

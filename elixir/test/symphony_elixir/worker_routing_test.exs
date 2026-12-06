@@ -16,7 +16,8 @@ defmodule SymphonyElixir.WorkerRoutingTest do
     assert {:error, {:worker_not_configured, "fixture"}} = AgentRunner.harness_for_issue(issue, nil, %{enabled: false}, nil)
 
     issue = %{issue | symphony: %{harness: "bad/name"}}
-    assert {:error, {:invalid_worker_harness, "bad/name"}} = AgentRunner.harness_for_issue(issue, nil, %{enabled: false}, worker)
+    review = %{enabled: false}
+    assert {:error, {:invalid_worker_harness, "bad/name"}} = AgentRunner.harness_for_issue(issue, nil, review, worker)
   end
 
   test "worker routing checks review sandbox attestation" do

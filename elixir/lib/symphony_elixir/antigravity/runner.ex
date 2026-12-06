@@ -27,21 +27,22 @@ defmodule SymphonyElixir.Antigravity.Runner do
   @spec start_session(Path.t(), map(), String.t(), keyword()) :: {:ok, session()} | {:error, term()}
   def start_session(workspace, issue, model_alias, opts \\ []) do
     settings = Config.settings!().antigravity
-    binding = DynamicTool.bind(workspace, issue)
+    effort = get_in(Map.get(issue, :symphony) || %{}, [:effort])
+    binding = workspace |> DynamicTool.bind(issue) |> Map.put(:effort, effort)
     thread_id = "antigravity-" <> (:crypto.strong_rand_bytes(16) |> Base.url_encode64(padding: false))
     context = [issue: issue, workspace: workspace, thread_id: thread_id, session_id: thread_id]
 
     bridge_opts = opts |> Keyword.put(:context, context) |> Keyword.put(:require_process_binding, true)
 
     with {:ok, bridge} <- McpBridge.start(binding, bridge_opts) do
-      start_with_bridge(bridge, workspace, settings.command, model_alias, binding, thread_id, get_in(Map.get(issue, :symphony) || %{}, [:effort]))
+      start_with_bridge(bridge, workspace, settings.command, model_alias, binding, thread_id)
     end
   end
 
-  defp start_with_bridge(bridge, workspace, command, model_alias, binding, thread_id, effort) do
+  defp start_with_bridge(bridge, workspace, command, model_alias, binding, thread_id) do
     case install_mcp_config(workspace, bridge) do
       {:ok, config_path, previous_config} ->
-        start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id, effort)
+        start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id)
 
       error ->
         McpBridge.stop(bridge)
@@ -49,8 +50,8 @@ defmodule SymphonyElixir.Antigravity.Runner do
     end
   end
 
-  defp start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id, effort) do
-    case start_port(workspace, command, model_alias, binding, effort) do
+  defp start_with_config(bridge, config_path, previous_config, workspace, command, model_alias, binding, thread_id) do
+    case start_port(workspace, command, model_alias, binding) do
       {:ok, port} ->
         os_pid = port_os_pid(port)
         :ok = McpBridge.authorize_process(bridge, os_pid)
@@ -94,7 +95,7 @@ defmodule SymphonyElixir.Antigravity.Runner do
     :ok
   end
 
-  defp start_port(workspace, command, model_alias, binding, effort) do
+  defp start_port(workspace, command, model_alias, binding) do
     executable = System.find_executable("bash")
 
     if executable do
@@ -111,7 +112,7 @@ defmodule SymphonyElixir.Antigravity.Runner do
           cd: String.to_charlist(workspace),
           env:
             Enum.map(secret_env, &{String.to_charlist(&1), false}) ++
-              [{~c"SYMPHONY_HARNESS", ~c"antigravity"}, {~c"SYMPHONY_MODEL_ALIAS", String.to_charlist(model_alias)}, {~c"SYMPHONY_EFFORT", String.to_charlist(effort || "")}],
+              [{~c"SYMPHONY_HARNESS", ~c"antigravity"}, {~c"SYMPHONY_MODEL_ALIAS", String.to_charlist(model_alias)}, {~c"SYMPHONY_EFFORT", String.to_charlist(binding.effort || "")}],
           line: @line_bytes
         ])
 
