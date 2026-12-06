@@ -90,7 +90,9 @@ defmodule SymphonyElixir.IssueMetadataTest do
     issue = %Issue{}
     review = %{enabled: true, executable: executable}
     assert {:error, "Host validator output exceeded the size limit"} = IssueMetadata.validate(issue, review)
-    assert {:error, "Host validator timed out"} = IssueMetadata.validate(issue, review, timeout_ms: 0)
+
+    File.write!(executable, "#!/bin/sh\nexec sleep 1\n")
+    assert {:error, "Host validator timed out"} = IssueMetadata.validate(issue, review, timeout_ms: 50)
     assert {:error, _reason} = IssueMetadata.validate(issue, %{review | executable: 123})
   end
 
