@@ -1049,6 +1049,10 @@ defmodule SymphonyElixir.Orchestrator do
 
         {:error, reason} ->
           reject_issue_metadata(state, issue, key, marker, reason)
+
+        {:unavailable, reason} ->
+          Logger.warning("Metadata validator unavailable for #{issue_context(issue)}: #{inspect(reason)}")
+          release_issue_claim(state, issue.id)
       end
     end
   end

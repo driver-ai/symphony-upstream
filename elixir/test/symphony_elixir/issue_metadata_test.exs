@@ -89,11 +89,12 @@ defmodule SymphonyElixir.IssueMetadataTest do
 
     issue = %Issue{}
     review = %{enabled: true, executable: executable}
-    assert {:error, "Host validator output exceeded the size limit"} = IssueMetadata.validate(issue, review)
+    assert {:unavailable, "Host validator output exceeded the size limit"} = IssueMetadata.validate(issue, review)
 
     File.write!(executable, "#!/bin/sh\nexec sleep 1\n")
-    assert {:error, "Host validator timed out"} = IssueMetadata.validate(issue, review, timeout_ms: 50)
-    assert {:error, _reason} = IssueMetadata.validate(issue, %{review | executable: 123})
+    assert {:unavailable, "Host validator timed out"} = IssueMetadata.validate(issue, review, timeout_ms: 50)
+    assert {:unavailable, _reason} = IssueMetadata.validate(issue, %{review | executable: 123})
+    assert {:unavailable, _reason} = IssueMetadata.validate(issue, %{review | executable: executable <> "-missing"})
   end
 
   test "non-review validators can use fixture metadata or explicitly require the host" do
@@ -101,7 +102,7 @@ defmodule SymphonyElixir.IssueMetadataTest do
     review = %{enabled: false, executable: nil}
 
     assert {:ok, @metadata} = IssueMetadata.validate(issue, review)
-    assert {:error, "Host metadata validator executable is unset"} = IssueMetadata.validate(issue, review, required: true)
+    assert {:unavailable, "Host metadata validator executable is unset"} = IssueMetadata.validate(issue, review, required: true)
   end
 
   test "rejection survives repeated polls and restarts, then dispatches the edited issue" do
@@ -114,6 +115,7 @@ defmodule SymphonyElixir.IssueMetadataTest do
            %{
              owner: owner,
              comments: [],
+             validator_ready: false,
              issue: %{id: "metadata-issue", identifier: "TEST-META", title: "Metadata", description: "invalid", state: %{name: "Todo"}, delegate: %{id: "viewer-id"}}
            }
          end}
@@ -126,8 +128,11 @@ defmodule SymphonyElixir.IssueMetadataTest do
     task_supervisor = start_supervised!({Task.Supervisor, name: __MODULE__.Tasks})
 
     Application.put_env(:symphony_elixir, :issue_metadata_validator, fn
-      %Issue{description: "valid"} -> {:ok, @metadata}
-      %Issue{} -> {:error, "missing Symphony metadata"}
+      %Issue{description: "valid"} ->
+        if Agent.get(tracker, & &1.validator_ready), do: {:ok, @metadata}, else: {:unavailable, "Validator timed out"}
+
+      %Issue{} ->
+        {:error, "missing Symphony metadata"}
     end)
 
     on_exit(fn -> Application.delete_env(:symphony_elixir, :issue_metadata_validator) end)
@@ -167,6 +172,11 @@ defmodule SymphonyElixir.IssueMetadataTest do
     refute File.exists?(workspace)
 
     Agent.update(tracker, &put_in(&1.issue.description, "valid"))
+    poll(pid)
+    refute File.exists?(workspace)
+    assert [%{body: ^body}] = Agent.get(tracker, & &1.comments)
+
+    Agent.update(tracker, &%{&1 | validator_ready: true})
     poll(pid)
     assert_eventually_created(Path.join(workspace, "repository"))
     assert [%{body: ^body}] = Agent.get(tracker, & &1.comments)

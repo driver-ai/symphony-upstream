@@ -214,8 +214,8 @@ Notes:
 - If a hook needs `mise exec` inside a freshly cloned workspace, trust the repo config and fetch
   the project dependencies in `hooks.after_create` before invoking `mise` later from other hooks.
 - Hooks read the issue they serve from `SYMPHONY_ISSUE_ID`, `SYMPHONY_ISSUE_IDENTIFIER`,
-  `SYMPHONY_ISSUE_PROJECT_SLUG`, and `SYMPHONY_ISSUE_PROJECT_NAME` (unset when unknown), so an
-  `after_create` hook can pick the repository to clone from the issue's Linear project.
+  and the validated metadata environment variables listed in the Linear adapter profile.
+  An `after_create` hook can use `SYMPHONY_ISSUE_REPOSITORY` to select the repository to clone.
   `hooks.before_remove` sees only `SYMPHONY_ISSUE_IDENTIFIER`.
 - For the Linear adapter, `tracker.provider.api_key` reads from `LINEAR_API_KEY` when unset or
   when value is `$LINEAR_API_KEY`. The legacy flat `tracker.api_key` alias behaves the same way.
@@ -286,7 +286,7 @@ group termination to reach them.
   `review.executable --validate-metadata -`. The host validates the issue's `## Symphony` JSON
   block and normalizes the repository, base, branch, harness, model, and effort. An invalid
   description gets one rejection comment per hash. Editing the description triggers validation
-  again. Validated fields are available in templates under `issue.symphony` and in hooks through
+  again. The runtime retries host failures on later polls. Validated fields are available in templates under `issue.symphony` and in hooks through
   `SYMPHONY_ISSUE_REPOSITORY`, `SYMPHONY_ISSUE_BASE`, `SYMPHONY_ISSUE_BRANCH`,
   `SYMPHONY_HARNESS`, `SYMPHONY_MODEL_ALIAS`, and `SYMPHONY_EFFORT`.
 - Identity and normalization: `issue.id` is the Linear issue ID and `issue.native_ref` is currently

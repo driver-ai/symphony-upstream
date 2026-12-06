@@ -10,7 +10,7 @@ defmodule SymphonyElixir.IssueMetadata do
   @timeout_ms 5_000
   @output_limit 65_536
 
-  @spec validate(Issue.t(), map(), keyword()) :: {:ok, map() | nil} | {:error, term()}
+  @spec validate(Issue.t(), map(), keyword()) :: {:ok, map() | nil} | {:error, term()} | {:unavailable, term()}
   def validate(%Issue{} = issue, review, opts \\ []) do
     required? = review.enabled or Keyword.get(opts, :required, false)
 
@@ -52,9 +52,17 @@ defmodule SymphonyElixir.IssueMetadata do
   defp present?(value), do: is_binary(value) and String.trim(value) != ""
   defp optional_string?(value), do: is_nil(value) or present?(value)
 
-  defp validate_on_host(_issue, nil, _timeout_ms), do: {:error, "Host metadata validator executable is unset"}
+  defp validate_on_host(_issue, nil, _timeout_ms), do: {:unavailable, "Host metadata validator executable is unset"}
 
   defp validate_on_host(issue, executable, timeout_ms) do
+    case invoke_host(issue, executable, timeout_ms) do
+      {:ok, _binding} = result -> result
+      {:rejected, reason} -> {:error, reason}
+      {:error, reason} -> {:unavailable, reason}
+    end
+  end
+
+  defp invoke_host(issue, executable, timeout_ms) do
     input = Jason.encode!(%{issue_id: issue.id, identifier: issue.identifier, description: issue.description})
     directory = Path.join(System.tmp_dir!(), "symphony-metadata-" <> Base.url_encode64(:crypto.strong_rand_bytes(18)))
     path = Path.join(directory, "issue.json")
@@ -99,7 +107,9 @@ defmodule SymphonyElixir.IssueMetadata do
         decode_result(output)
 
       {^port, {:exit_status, status}} ->
-        {:error, "Host validator exited with status #{status}: #{output |> String.replace_invalid() |> String.trim()}"}
+        # Shell execution failures and signals indicate that the validator did not complete.
+        tag = if status < 126, do: :rejected, else: :error
+        {tag, "Host validator exited with status #{status}: #{output |> String.replace_invalid() |> String.trim()}"}
     after
       max(deadline - System.monotonic_time(:millisecond), 0) ->
         {:error, "Host validator timed out"}

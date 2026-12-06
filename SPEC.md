@@ -977,9 +977,9 @@ Execution contract:
   conforming default.
 - Hook timeout uses `hooks.timeout_ms`; default: `60000 ms`.
 - Pass the issue to the hook through its environment: `SYMPHONY_ISSUE_ID`,
-  `SYMPHONY_ISSUE_IDENTIFIER`, `SYMPHONY_ISSUE_PROJECT_SLUG` (`issue.project.slug_id`), and
-  `SYMPHONY_ISSUE_PROJECT_NAME` (`issue.project.name`). A value the runtime does not know is left
-  unset, never set to an empty string. `after_create`, `before_run`, and `after_run` receive every
+  `SYMPHONY_ISSUE_IDENTIFIER`, `SYMPHONY_ISSUE_REPOSITORY`, `SYMPHONY_ISSUE_BASE`,
+  `SYMPHONY_ISSUE_BRANCH`, `SYMPHONY_HARNESS`, `SYMPHONY_MODEL_ALIAS`, and `SYMPHONY_EFFORT`.
+  Unknown metadata values are omitted. `after_create`, `before_run`, and `after_run` receive every
   known value; `before_remove` runs without the issue and receives only
   `SYMPHONY_ISSUE_IDENTIFIER`, taken from the workspace directory name. On a remote worker host the
   variables are exported inside the remote command, since the SSH client's environment does not
