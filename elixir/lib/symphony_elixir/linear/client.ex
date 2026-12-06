@@ -581,7 +581,7 @@ defmodule SymphonyElixir.Linear.Client do
   defp assignee_field(%{} = assignee, field) when is_binary(field), do: assignee[field]
   defp assignee_field(_assignee, _field), do: nil
 
-  # The project is context for prompts and hooks, never a validity requirement: an issue without
+  # The project is context for prompts. An issue without
   # one stays a valid record with `project: nil`.
   defp normalize_project(%{"id" => id} = project) when is_binary(id) and id != "" do
     %{id: id, name: project["name"], slug_id: project["slugId"], url: project["url"]}
@@ -590,8 +590,7 @@ defmodule SymphonyElixir.Linear.Client do
   defp normalize_project(_project), do: nil
 
   # Linear hands an issue to an agent through `delegate` and keeps a person as `assignee`, so an
-  # agent worker routes on `tracker.delegate` while a human-account worker routes on `tracker.assignee`.
-  # Each configured filter must match; an unset filter matches anything.
+  # agent worker routes on `tracker.delegate`. When configured, the assignee must also match.
   defp dispatchable?(state_name, blockers, assignee, delegate, routing_filters) do
     assigned_to_worker?(assignee, routing_filter(routing_filters, :assignee)) and
       assigned_to_worker?(delegate, routing_filter(routing_filters, :delegate)) and
@@ -676,7 +675,24 @@ defmodule SymphonyElixir.Linear.Client do
   end
 
   defp resolve_viewer_assignee_filter do
-    case graphql(@viewer_query, %{}) do
+    tracker = Config.settings!().tracker
+    scope = {tracker.endpoint, :crypto.hash(:sha256, tracker.api_key)}
+    key = {__MODULE__, :viewer_filter}
+
+    case Process.get(key) do
+      {^scope, filter} ->
+        {:ok, filter}
+
+      _ ->
+        with {:ok, filter} <- fetch_viewer_assignee_filter(tracker) do
+          Process.put(key, {scope, filter})
+          {:ok, filter}
+        end
+    end
+  end
+
+  defp fetch_viewer_assignee_filter(tracker) do
+    case graphql(@viewer_query, %{}, tracker_settings: tracker) do
       {:ok, %{"data" => %{"viewer" => viewer}}} when is_map(viewer) ->
         case assignee_id(viewer) do
           nil ->

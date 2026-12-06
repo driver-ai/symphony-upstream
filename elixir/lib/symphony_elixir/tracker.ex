@@ -49,12 +49,12 @@ defmodule SymphonyElixir.Tracker do
   workflow reload.
   """
   @spec bind_agent_tools(Path.t() | nil, map() | nil) :: map()
-  def bind_agent_tools(workspace \\ nil, issue \\ nil) do
+  def bind_agent_tools(_workspace \\ nil, issue \\ nil) do
     settings = Config.settings!()
     tracker_settings = settings.tracker
     adapter = adapter_for_settings!(tracker_settings)
     metadata = if is_map(issue), do: Map.get(issue, :symphony)
-    repository = if metadata, do: metadata.repository, else: capture_repository(workspace)
+    repository = metadata && Map.get(metadata, :repository)
     {repository, repository_error} = bind_review_repository(settings.review, issue, repository)
 
     %{
@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Tracker do
       tracker_settings: tracker_settings,
       review: settings.review,
       repository: repository,
-      base: metadata && metadata.base,
+      base: metadata && Map.get(metadata, :base),
       review_repository_error: repository_error,
       tool_specs: adapter_agent_tool_specs(adapter, settings.review),
       secret_environment_names: adapter_secret_environment_names(adapter, tracker_settings)
@@ -144,28 +144,6 @@ defmodule SymphonyElixir.Tracker do
       {:error, reason} ->
         Logger.warning("Review repository binding rejected issue_id=#{issue_id} reason=#{inspect(reason)}")
         {nil, reason}
-    end
-  end
-
-  defp capture_repository(nil), do: nil
-
-  defp capture_repository(workspace) do
-    # Deployment hooks clone into repo/; standalone integrations may use the
-    # workspace itself. Never inherit a remote from a parent checkout.
-    Enum.find_value([Path.join(workspace, "repo"), workspace], fn path ->
-      with true <- File.exists?(Path.join(path, ".git")),
-           {remote, 0} <- System.cmd("git", ["-C", path, "config", "--get", "remote.origin.url"], stderr_to_stdout: true) do
-        normalize_repository(remote)
-      else
-        _ -> nil
-      end
-    end)
-  end
-
-  defp normalize_repository(remote) do
-    case Regex.run(~r{^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/\s]+/[^/\s]+?)(?:\.git)?/?$}, String.trim(remote)) do
-      [_, repository] -> String.downcase(repository)
-      _ -> nil
     end
   end
 

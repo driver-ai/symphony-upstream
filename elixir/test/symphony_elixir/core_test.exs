@@ -101,14 +101,9 @@ defmodule SymphonyElixir.CoreTest do
     assert {:error, {:unsupported_tracker_kind, "123"}} = Config.validate!()
   end
 
-  test "bundled WORKFLOW.md can be read before the deployment config is migrated" do
+  test "bundled WORKFLOW.md provides a Linear prompt and hooks" do
     original_workflow_path = Workflow.workflow_file_path()
-    previous_linear_api_key = System.get_env("LINEAR_API_KEY")
-
     on_exit(fn -> Workflow.set_workflow_file_path(original_workflow_path) end)
-    on_exit(fn -> restore_env("LINEAR_API_KEY", previous_linear_api_key) end)
-
-    System.put_env("LINEAR_API_KEY", "test-linear-api-key")
     Workflow.clear_workflow_file_path()
 
     assert {:ok, %{config: config, prompt: prompt}} = Workflow.load()
@@ -117,7 +112,6 @@ defmodule SymphonyElixir.CoreTest do
     tracker = Map.get(config, "tracker", %{})
     assert is_map(tracker)
     assert Map.get(tracker, "kind") == "linear"
-    assert is_binary(get_in(tracker, ["provider", "project_slug"]))
     assert is_list(Map.get(tracker, "active_states"))
     assert is_list(Map.get(tracker, "terminal_states"))
 
@@ -129,8 +123,6 @@ defmodule SymphonyElixir.CoreTest do
     assert Map.get(hooks, "before_remove") =~ "cd elixir && mise exec -- mix workspace.before_remove"
 
     assert String.trim(prompt) != ""
-    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
-    assert message =~ "tracker.project_slug"
   end
 
   test "linear api token resolves from LINEAR_API_KEY env var" do
@@ -1550,14 +1542,9 @@ defmodule SymphonyElixir.CoreTest do
     end
   end
 
-  test "in-repo WORKFLOW.md renders correctly" do
-    workflow_path = Workflow.workflow_file_path()
-    previous_linear_api_key = System.get_env("LINEAR_API_KEY")
-
-    on_exit(fn -> restore_env("LINEAR_API_KEY", previous_linear_api_key) end)
-
-    System.put_env("LINEAR_API_KEY", "test-linear-api-key")
-    Workflow.set_workflow_file_path(Path.expand("WORKFLOW.md", File.cwd!()))
+  test "the bundled prompt body renders with a valid workflow configuration" do
+    assert {:ok, %{prompt: template}} = Workflow.load(Path.expand("WORKFLOW.md", File.cwd!()))
+    write_workflow_file!(Workflow.workflow_file_path(), prompt: template)
 
     issue = %Issue{
       identifier: "MT-616",
@@ -1567,8 +1554,6 @@ defmodule SymphonyElixir.CoreTest do
       url: "https://example.org/issues/MT-616/use-rich-templates-for-workflowmd",
       labels: ["templating", "workflow"]
     }
-
-    on_exit(fn -> Workflow.set_workflow_file_path(workflow_path) end)
 
     prompt = PromptBuilder.build_prompt(issue, attempt: 2)
 
@@ -1585,6 +1570,18 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "Do not call `gh pr merge` directly"
     assert prompt =~ "Follow-up context:"
     assert prompt =~ "follow-up attempt #2"
+  end
+
+  test "prompt builder exposes the validated Symphony binding" do
+    fields = ~w(repository base branch harness model effort)
+    template = Enum.map_join(fields, " ", &"{{ issue.symphony.#{&1} }}")
+    write_workflow_file!(Workflow.workflow_file_path(), prompt: template)
+
+    issue = %Issue{
+      symphony: %{repository: "owner/repo", base: "main", branch: "work", harness: "codex", model: "gpt", effort: "high"}
+    }
+
+    assert PromptBuilder.build_prompt(issue) == "owner/repo main work codex gpt high"
   end
 
   test "prompt builder adds continuation guidance for retries" do

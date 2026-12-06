@@ -168,6 +168,9 @@ defmodule SymphonyElixir.IssueMetadataTest do
     poll(pid)
     assert_eventually_created(Path.join(workspace, "repository"))
     assert [%{body: ^body}] = Agent.get(tracker, & &1.comments)
+
+    Agent.update(tracker, &put_in(&1.issue.delegate, nil))
+    assert {:ok, [%Issue{delegate_id: nil, dispatchable: false}]} = Client.fetch_issues_by_ids(["metadata-issue"])
   end
 
   defp poll(pid) do
