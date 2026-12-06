@@ -7,7 +7,9 @@ defmodule SymphonyElixir.AgentRunner do
   alias SymphonyElixir.Antigravity.Runner, as: AntigravityRunner
   alias SymphonyElixir.Codex.AppServer
   alias SymphonyElixir.{Config, PromptBuilder, Tracker, Workspace}
+  alias SymphonyElixir.Config.Schema.Worker
   alias SymphonyElixir.Tracker.Issue
+  alias SymphonyElixir.Worker.Runner, as: WorkerRunner
 
   @type worker_host :: String.t() | nil
 
@@ -39,6 +41,54 @@ defmodule SymphonyElixir.AgentRunner do
     default_model = antigravity_default_model(antigravity_config)
 
     route_harness(labels, supported, default_model, antigravity_config, review_config)
+  end
+
+  @doc false
+  @spec harness_for_issue(Issue.t(), map() | nil, map(), map() | nil) ::
+          {:ok, {:codex, nil} | {:antigravity, String.t()} | {:worker, {String.t(), String.t() | nil}}}
+          | {:error, term()}
+  def harness_for_issue(%Issue{} = issue, antigravity_config, review_config, worker_config) do
+    case worker_route(issue, worker_config, review_config) do
+      :legacy -> harness_for_issue(issue, antigravity_config, review_config)
+      result -> result
+    end
+  end
+
+  defp worker_route(issue, %{command: command} = config, review) when is_binary(command) do
+    harnesses =
+      issue
+      |> Issue.label_names()
+      |> Enum.map(&String.trim/1)
+      |> Enum.flat_map(fn
+        "harness:" <> name -> [name]
+        _ -> []
+      end)
+      |> Enum.uniq()
+
+    case harnesses do
+      [] -> resolve_worker(issue, Map.get(config, :default_harness), config, review)
+      [name] -> resolve_worker(issue, name, config, review)
+      names -> {:error, {:ambiguous_harness_labels, names}}
+    end
+  end
+
+  defp worker_route(_issue, _config, _review), do: :legacy
+
+  defp resolve_worker(_issue, nil, _config, _review), do: :legacy
+
+  defp resolve_worker(issue, name, config, review) do
+    with true <- Worker.valid_harness?(name),
+         :ok <- WorkerRunner.validate_sandbox(config, review) do
+      case Enum.uniq(model_labels(issue)) do
+        [] -> {:ok, {:worker, {name, Map.get(config, :default_model)}}}
+        ["model:"] -> {:error, :invalid_worker_model}
+        ["model:" <> model] -> {:ok, {:worker, {name, model}}}
+        labels -> {:error, {:ambiguous_model_labels, labels}}
+      end
+    else
+      false -> {:error, {:invalid_worker_harness, name}}
+      error -> error
+    end
   end
 
   defp model_labels(issue) do
@@ -129,11 +179,19 @@ defmodule SymphonyElixir.AgentRunner do
   defp run_on_worker_host(issue, codex_update_recipient, opts, worker_host) do
     Logger.info("Starting worker attempt for #{issue_context(issue)} worker_host=#{worker_host_for_log(worker_host)}")
 
-    with {:ok, harness} <- harness_for_issue(issue),
+    settings = Config.settings!()
+
+    with {:ok, harness} <- harness_for_issue(issue, settings.antigravity, settings.review, settings.worker),
          :ok <- validate_harness_host(harness, worker_host),
          hook_issue = hook_issue(issue, harness),
          {:ok, workspace} <- Workspace.create_for_issue(issue, worker_host) do
-      send_worker_runtime_info(codex_update_recipient, issue, worker_host, workspace)
+      stop_grace_ms =
+        case harness do
+          {:worker, _selection} -> settings.worker.stop_grace_ms
+          _ -> nil
+        end
+
+      send_worker_runtime_info(codex_update_recipient, issue, worker_host, workspace, stop_grace_ms)
 
       try do
         with :ok <- Workspace.run_before_run_hook(workspace, hook_issue, worker_host) do
@@ -148,6 +206,9 @@ defmodule SymphonyElixir.AgentRunner do
   defp validate_harness_host({:antigravity, _model}, host) when is_binary(host),
     do: {:error, :antigravity_remote_workers_not_supported}
 
+  defp validate_harness_host({:worker, _selection}, host) when is_binary(host),
+    do: {:error, :external_remote_workers_not_supported}
+
   defp validate_harness_host(_harness, _host), do: :ok
 
   defp hook_issue(issue, {:codex, nil}),
@@ -155,6 +216,9 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp hook_issue(issue, {:antigravity, model}),
     do: issue |> Map.from_struct() |> Map.merge(%{symphony_harness: "antigravity", symphony_model_alias: model})
+
+  defp hook_issue(issue, {:worker, {harness, model}}),
+    do: issue |> Map.from_struct() |> Map.merge(%{symphony_harness: harness, symphony_model_alias: model})
 
   defp codex_message_handler(recipient, issue) do
     fn message ->
@@ -170,21 +234,22 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp send_codex_update(_recipient, _issue, _message), do: :ok
 
-  defp send_worker_runtime_info(recipient, %Issue{id: issue_id}, worker_host, workspace)
+  defp send_worker_runtime_info(recipient, %Issue{id: issue_id}, worker_host, workspace, stop_grace_ms)
        when is_binary(issue_id) and is_pid(recipient) and is_binary(workspace) do
     send(
       recipient,
       {:worker_runtime_info, issue_id,
        %{
          worker_host: worker_host,
-         workspace_path: workspace
+         workspace_path: workspace,
+         external_worker_stop_grace_ms: stop_grace_ms
        }}
     )
 
     :ok
   end
 
-  defp send_worker_runtime_info(_recipient, _issue, _worker_host, _workspace), do: :ok
+  defp send_worker_runtime_info(_recipient, _issue, _worker_host, _workspace, _stop_grace_ms), do: :ok
 
   defp run_harness_turns({:codex, nil}, workspace, issue, recipient, opts, worker_host) do
     run_turns(AppServer, workspace, issue, recipient, opts, worker_host, nil)
@@ -192,6 +257,10 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp run_harness_turns({:antigravity, model}, workspace, issue, recipient, opts, worker_host) do
     run_turns(AntigravityRunner, workspace, issue, recipient, opts, worker_host, model)
+  end
+
+  defp run_harness_turns({:worker, selection}, workspace, issue, recipient, opts, worker_host) do
+    run_turns(WorkerRunner, workspace, issue, recipient, opts, worker_host, selection)
   end
 
   defp run_turns(module, workspace, issue, codex_update_recipient, opts, worker_host, model) do
@@ -202,6 +271,7 @@ defmodule SymphonyElixir.AgentRunner do
       case module do
         AppServer -> module.start_session(workspace, worker_host: worker_host, issue: issue)
         AntigravityRunner -> module.start_session(workspace, issue, model, opts)
+        WorkerRunner -> module.start_session(workspace, model)
       end
 
     with {:ok, session} <- session_result do

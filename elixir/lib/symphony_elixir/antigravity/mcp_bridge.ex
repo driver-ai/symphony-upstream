@@ -48,7 +48,8 @@ defmodule SymphonyElixir.Antigravity.McpBridge do
   end
 
   @spec stop(bridge()) :: :ok
-  def stop(%{listener: listener, acceptor: acceptor}) do
+  def stop(%{listener: listener, acceptor: acceptor, peer_root: peer_root}) do
+    :atomics.put(peer_root, 1, 0)
     :gen_tcp.close(listener)
     if Process.alive?(acceptor), do: send(acceptor, :shutdown)
     :ok
@@ -143,8 +144,8 @@ defmodule SymphonyElixir.Antigravity.McpBridge do
   defp accept_connection(listener, owner, token, binding, executor, opts, peer_root, children) do
     case :gen_tcp.accept(listener, 1_000) do
       {:ok, socket} ->
-        root_pid = :atomics.get(peer_root, 1)
-        {pid, reference} = spawn_monitor(fn -> serve_authorized(socket, root_pid, token, binding, executor, opts) end)
+        {pid, reference} =
+          spawn_monitor(fn -> serve_authorized(socket, peer_root, token, binding, executor, opts) end)
 
         accept_loop(listener, owner, token, binding, executor, opts, peer_root, Map.put(children, reference, pid))
 
@@ -160,9 +161,11 @@ defmodule SymphonyElixir.Antigravity.McpBridge do
     end
   end
 
-  defp serve_authorized(socket, root_pid, token, binding, executor, opts) do
+  defp serve_authorized(socket, peer_root, token, binding, executor, opts) do
+    root_pid = :atomics.get(peer_root, 1)
+
     if PeerAuth.authorized?(socket, root_pid) do
-      serve(socket, token, binding, Keyword.put(opts, :tool_executor, executor))
+      serve(socket, token, binding, Keyword.put(opts, :tool_executor, executor), peer_root)
     else
       send_response(socket, {401, %{"error" => "unauthorized process"}})
       :gen_tcp.close(socket)
@@ -179,17 +182,19 @@ defmodule SymphonyElixir.Antigravity.McpBridge do
 
   defp stop_children(children), do: Enum.each(children, fn {_reference, pid} -> Process.exit(pid, :shutdown) end)
 
-  defp serve(socket, token, binding, opts) do
+  defp serve(socket, token, binding, opts, peer_root) do
     response =
       with {:ok, request} <- read_request(socket, token),
            :post <- request.method,
-           {:ok, payload} when is_map(payload) <- Jason.decode(request.body) do
+           {:ok, payload} when is_map(payload) <- Jason.decode(request.body),
+           true <- :atomics.get(peer_root, 1) != 0 do
         if Map.has_key?(payload, "id") do
           {200, dispatch(payload, binding, opts)}
         else
           {202, nil}
         end
       else
+        false -> {401, %{"error" => "unauthorized"}}
         {:error, :unauthorized} -> {401, %{"error" => "unauthorized"}}
         {:error, :too_large} -> {413, %{"error" => "request too large"}}
         method when method in [:get, :other] -> {405, %{"error" => "method not allowed"}}

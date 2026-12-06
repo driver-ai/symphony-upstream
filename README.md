@@ -31,6 +31,9 @@ Check out [elixir/README.md](elixir/README.md) for instructions on how to set up
 and run the Elixir-based Symphony implementation. You can also ask your favorite coding agent to
 help with the setup:
 
+The reference runtime supports local external harness launchers over a versioned JSONL contract.
+See [External workers](elixir/README.md#external-workers).
+
 The reference runtime also supports an opt-in installed review-runner gate for local Linear
 workflows, including explicit per-role retry with durable recovery of the same decision after restart.
 Its versioned contract is documented in

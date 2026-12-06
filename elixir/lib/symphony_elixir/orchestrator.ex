@@ -151,6 +151,7 @@ defmodule SymphonyElixir.Orchestrator do
           running_entry
           |> maybe_put_runtime_value(:worker_host, runtime_info[:worker_host])
           |> maybe_put_runtime_value(:workspace_path, runtime_info[:workspace_path])
+          |> maybe_put_runtime_value(:external_worker_stop_grace_ms, runtime_info[:external_worker_stop_grace_ms])
 
         notify_dashboard()
         {:noreply, %{state | running: Map.put(running, issue_id, updated_running_entry)}}
@@ -613,7 +614,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp request_graceful_stop(%State{} = state, issue_id, running_entry, cleanup_workspace) do
     reason = if cleanup_workspace, do: :issue_terminal, else: :issue_inactive
-    deadline_ms = graceful_stop_deadline_ms()
+    deadline_ms = graceful_stop_deadline_ms(running_entry)
 
     AgentRunner.request_stop(running_entry.pid, reason)
     timer = Process.send_after(self(), {:stop_deadline, issue_id, running_entry.pid}, deadline_ms)
@@ -671,9 +672,10 @@ defmodule SymphonyElixir.Orchestrator do
 
   # The interrupt should end the turn within seconds; the after_run hook may then run for up to its
   # own timeout. Past both, the task is terminated the old way.
-  defp graceful_stop_deadline_ms do
+  defp graceful_stop_deadline_ms(running_entry) do
     settings = Config.settings!()
-    settings.codex.stop_timeout_ms + settings.hooks.timeout_ms
+    stop_timeout = Map.get(running_entry, :external_worker_stop_grace_ms, settings.codex.stop_timeout_ms)
+    stop_timeout + settings.hooks.timeout_ms
   end
 
   defp reconcile_stalled_running_issues(%State{} = state) do
@@ -694,6 +696,9 @@ defmodule SymphonyElixir.Orchestrator do
         end)
     end
   end
+
+  defp maybe_restart_stalled_issue(state, _issue_id, %{external_worker_stop_grace_ms: _}, _now, _timeout_ms),
+    do: state
 
   defp maybe_restart_stalled_issue(state, issue_id, running_entry, now, timeout_ms) do
     if Map.has_key?(state.blocked, issue_id) or Map.has_key?(running_entry, :stopping) do

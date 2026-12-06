@@ -974,6 +974,58 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert remaining_ms <= 10_500
   end
 
+  test "external workers own their stall timeout and get their configured stop grace" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_kind: "memory",
+      codex_stall_timeout_ms: 100,
+      codex_stop_timeout_ms: 100,
+      hook_timeout_ms: 100
+    )
+
+    test_pid = self()
+    worker_pid = spawn(fn -> await_external_stop(test_pid) end)
+    on_exit(fn -> Process.exit(worker_pid, :kill) end)
+
+    issue_id = "external-stall"
+    issue = %Issue{id: issue_id, identifier: "MT-EXTERNAL", state: "In Progress", dispatchable: true}
+
+    orchestrator = start_supervised!({Orchestrator, name: Module.concat(__MODULE__, :ExternalStallOrchestrator)})
+    poll_scheduled? = fn %{polling: %{next_poll_in_ms: ms}} -> is_integer(ms) and ms > 1_000 end
+    wait_for_snapshot(orchestrator, poll_scheduled?, 2_000)
+
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    stale_at = DateTime.add(DateTime.utc_now(), -5, :second)
+
+    :sys.replace_state(orchestrator, fn state ->
+      entry = %{
+        pid: worker_pid,
+        ref: Process.monitor(worker_pid),
+        identifier: issue.identifier,
+        issue: issue,
+        session_id: "external-session",
+        started_at: stale_at,
+        last_codex_timestamp: stale_at
+      }
+
+      %{state | running: %{issue_id => entry}, claimed: MapSet.put(state.claimed, issue_id)}
+    end)
+
+    send(orchestrator, {:worker_runtime_info, issue_id, %{external_worker_stop_grace_ms: 5_000}})
+    assert :sys.get_state(orchestrator).running[issue_id].external_worker_stop_grace_ms == 5_000
+
+    send(orchestrator, :run_poll_cycle)
+    refute Map.has_key?(:sys.get_state(orchestrator).running[issue_id], :stopping)
+
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | state: "In Review"}])
+    send(orchestrator, :run_poll_cycle)
+
+    assert_receive {:external_stop, :issue_inactive}, 2_000
+    timer = :sys.get_state(orchestrator).running[issue_id].stopping.timer
+    remaining = Process.read_timer(timer)
+    assert is_integer(remaining) and remaining > 1_000
+    send(worker_pid, :finish)
+  end
+
   test "orchestrator blocks stalled workers that are waiting on MCP elicitation" do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_kind: "memory",
@@ -1751,6 +1803,16 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     assert rendered =~ "app_status=offline"
     refute rendered =~ "Timestamp:"
+  end
+
+  defp await_external_stop(test_pid) do
+    receive do
+      {:symphony_stop_run, reason} -> send(test_pid, {:external_stop, reason})
+    end
+
+    receive do
+      :finish -> :ok
+    end
   end
 
   defp wait_for_snapshot(pid, predicate, timeout_ms \\ 200) when is_function(predicate, 1) do

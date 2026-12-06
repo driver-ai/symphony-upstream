@@ -198,16 +198,53 @@ defmodule SymphonyElixir.Config.Schema do
     import Ecto.Changeset
 
     @primary_key false
+    @timeouts [:stall_timeout_ms, :heartbeat_timeout_ms, :turn_timeout_ms, :stop_grace_ms]
+    @fields [
+      :ssh_hosts,
+      :max_concurrent_agents_per_host,
+      :command,
+      :default_harness,
+      :default_model,
+      :external_sandbox_attested
+    ]
+
     embedded_schema do
       field(:ssh_hosts, {:array, :string}, default: [])
       field(:max_concurrent_agents_per_host, :integer)
+      field(:command, :string)
+      field(:default_harness, :string)
+      field(:default_model, :string)
+      field(:stall_timeout_ms, :integer, default: 300_000)
+      field(:heartbeat_timeout_ms, :integer, default: 30_000)
+      field(:turn_timeout_ms, :integer, default: 3_600_000)
+      field(:stop_grace_ms, :integer, default: 2_000)
+      field(:external_sandbox_attested, :boolean, default: false)
     end
+
+    @spec valid_harness?(term()) :: boolean()
+    def valid_harness?(name) when is_binary(name), do: Regex.match?(~r/\A[a-z0-9][a-z0-9_-]{0,31}\z/, name)
+    def valid_harness?(_name), do: false
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
     def changeset(schema, attrs) do
-      schema
-      |> cast(attrs, [:ssh_hosts, :max_concurrent_agents_per_host], empty_values: [])
-      |> validate_number(:max_concurrent_agents_per_host, greater_than: 0)
+      changeset =
+        schema
+        |> cast(attrs, @fields ++ @timeouts, empty_values: [])
+        |> validate_number(:max_concurrent_agents_per_host, greater_than: 0)
+        |> validate_format(:command, ~r/\S/)
+        |> validate_format(:default_model, ~r/\S/)
+        |> validate_change(:default_harness, fn :default_harness, name ->
+          if valid_harness?(name), do: [], else: [default_harness: "has invalid format"]
+        end)
+
+      changeset =
+        if get_field(changeset, :default_harness) || get_field(changeset, :default_model) do
+          validate_required(changeset, [:command])
+        else
+          changeset
+        end
+
+      Enum.reduce(@timeouts, changeset, &validate_number(&2, &1, greater_than: 0, less_than: 4_294_967_296))
     end
   end
 
@@ -499,6 +536,18 @@ defmodule SymphonyElixir.Config.Schema do
     |> cast_embed(:hooks, with: &Hooks.changeset/2)
     |> cast_embed(:observability, with: &Observability.changeset/2)
     |> cast_embed(:server, with: &Server.changeset/2)
+    |> validate_worker_attestation()
+  end
+
+  defp validate_worker_attestation(changeset) do
+    case {get_field(changeset, :worker), get_field(changeset, :review)} do
+      {%Worker{command: command, external_sandbox_attested: false}, %Review{enabled: true}}
+      when is_binary(command) ->
+        add_error(changeset, :worker, "external_sandbox_attested must be true when review is enabled")
+
+      _ ->
+        changeset
+    end
   end
 
   defp finalize_settings(settings) do
