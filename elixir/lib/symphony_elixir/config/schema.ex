@@ -84,7 +84,6 @@ defmodule SymphonyElixir.Config.Schema do
         |> Enum.uniq()
       end)
     end
-
   end
 
   defmodule Polling do

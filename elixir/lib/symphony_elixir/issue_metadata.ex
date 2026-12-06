@@ -59,19 +59,15 @@ defmodule SymphonyElixir.IssueMetadata do
     directory = Path.join(System.tmp_dir!(), "symphony-metadata-" <> Base.url_encode64(:crypto.strong_rand_bytes(18)))
     path = Path.join(directory, "issue.json")
 
-    case File.mkdir(directory) do
-      :ok ->
-        try do
-          with :ok <- File.chmod(directory, 0o700),
-               :ok <- File.write(path, input, [:exclusive]) do
-            run_validator(executable, path)
-          end
-        after
-          File.rm_rf(directory)
+    with :ok <- File.mkdir(directory) do
+      try do
+        with :ok <- File.chmod(directory, 0o700),
+             :ok <- File.write(path, input, [:exclusive]) do
+          run_validator(executable, path)
         end
-
-      {:error, reason} ->
-        {:error, reason}
+      after
+        File.rm_rf(directory)
+      end
     end
   end
 

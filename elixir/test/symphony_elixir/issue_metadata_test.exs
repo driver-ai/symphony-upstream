@@ -57,6 +57,7 @@ defmodule SymphonyElixir.IssueMetadataTest do
     comments = [%{"body" => "#{marker}\n\nInvalid metadata"}]
     assert IssueMetadata.comment_already_posted?(comments, marker)
     refute IssueMetadata.comment_already_posted?(comments, IssueMetadata.rejection_marker("after"))
+    refute IssueMetadata.comment_already_posted?([%{}], marker)
   end
 
   test "host receives stdin and nonzero exits surface the concrete error" do
@@ -78,6 +79,14 @@ defmodule SymphonyElixir.IssueMetadataTest do
     issue = %Issue{id: "id", identifier: "TEST-1", description: "valid"}
     assert {:ok, %{repository: "owner/repo"}} = IssueMetadata.validate(issue, review)
     assert {:error, "Host validator exited with status 1: missing Symphony metadata"} = IssueMetadata.validate(%{issue | description: "invalid"}, review)
+  end
+
+  test "non-review validators can use fixture metadata or explicitly require the host" do
+    issue = %Issue{symphony: @metadata}
+    review = %{enabled: false, executable: nil}
+
+    assert {:ok, @metadata} = IssueMetadata.validate(issue, review)
+    assert {:error, "Host metadata validator executable is unset"} = IssueMetadata.validate(issue, review, required: true)
   end
 
   test "rejection survives repeated polls and restarts, then dispatches the edited issue" do
