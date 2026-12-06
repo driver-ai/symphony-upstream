@@ -248,6 +248,33 @@ codex:
 - `server.port` or CLI `--port` enables the optional Phoenix LiveView dashboard and JSON API at
   `/`, `/api/v1/state`, `/api/v1/<issue_identifier>`, and `/api/v1/refresh`.
 
+### External workers
+
+Set `worker.command` to a trusted local Bash command to enable external harnesses on Linux.
+An issue with `harness:<name>` selects that harness. For an unlabeled harness, the runtime uses
+`worker.default_harness` when set and otherwise follows legacy model routing. Harness names
+match `^[a-z0-9][a-z0-9_-]{0,31}$`. One `model:<alias>` label overrides
+`worker.default_model`. When review is enabled, the operator must attest that the launcher
+enforces OS-level confinement by setting `worker.external_sandbox_attested: true`.
+
+Each turn launches the command from the issue workspace and writes a newline-terminated JSON
+request to stdin. It includes `schema_version: 1`, `invocation_id`, `harness`, `model`
+(nullable), `mode: "work"`, `workspace`, `issue`, `prompt` and `tool_bridge` (with `url`
+and `token`). The corresponding `SYMPHONY_` environment variables include `INVOCATION_ID`,
+`HARNESS`, `MODEL` (empty if unset), `MODE`, `WORKSPACE`, `ISSUE_ID`, `ISSUE_IDENTIFIER`,
+`TOOL_BRIDGE_URL` and `TOOL_BRIDGE_TOKEN`. Tool calls use the bearer token and must originate
+from the launcher process or one of its descendants.
+
+The launcher writes JSON lines with `schema_version: 1` and an `event` field. Emit `started`
+when ready, `heartbeat` for liveness, `activity` for agent progress and `finished` before a
+successful exit. Emit `error` to report failure. Exit 75 is reported as a retryable worker
+failure. Other nonzero exits carry their exit status to the orchestrator. Raw output does not
+affect deadlines. The runtime enforces independent heartbeat, activity and turn deadlines
+(defaults 30 seconds, 5 minutes and 1 hour). It closes the tool bridge before sending TERM to the
+process group, then sends KILL to any remaining members after `worker.stop_grace_ms` (default
+2 seconds). Launchers and their children must remain in the invocation's process group for
+group termination to reach them.
+
 ### Linear adapter profile
 
 - Config: use `tracker.kind: linear` with `tracker.provider.endpoint` (default

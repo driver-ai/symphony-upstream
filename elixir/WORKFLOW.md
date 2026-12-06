@@ -46,6 +46,16 @@ codex:
 #   # Required for Antigravity routing when review.enabled is true. This attests that command
 #   # applies OS-level confinement outside the issue workspace; see elixir/README.md.
 #   external_sandbox_attested: false
+# Optional local external launcher. Add these keys to the existing worker block if using one.
+# worker:
+#   command: exec /opt/symphony/run-worker
+#   default_harness: freehand
+#   default_model: default
+#   stall_timeout_ms: 300000
+#   heartbeat_timeout_ms: 30000
+#   turn_timeout_ms: 3600000
+#   stop_grace_ms: 2000
+#   external_sandbox_attested: false
 # Optional runtime-owned review execution gate. Enabling requires a local Linear worker and
 # installed paths outside every worker-writable root; see docs/review-runner.md.
 review:
