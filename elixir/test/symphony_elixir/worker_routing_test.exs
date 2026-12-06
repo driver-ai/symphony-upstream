@@ -18,6 +18,8 @@ defmodule SymphonyElixir.WorkerRoutingTest do
     assert route(["harness:bad/name"], @worker) == {:error, {:invalid_worker_harness, "bad/name"}}
     assert route(["harness:freehand", "model:"], @worker) == {:error, :invalid_worker_model}
     assert route(["harness:"], @worker) == {:error, {:invalid_worker_harness, ""}}
+
+    assert route([], %{@worker | default_harness: 42}) == {:error, {:invalid_worker_harness, 42}}
     assert route(["harness:freehand", "harness:other"], @worker) == {:error, {:ambiguous_harness_labels, ["freehand", "other"]}}
     assert route(["model:small", "model:large"], @worker) == {:error, {:ambiguous_model_labels, ["model:small", "model:large"]}}
   end
