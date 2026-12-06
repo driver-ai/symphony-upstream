@@ -990,7 +990,8 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     issue = %Issue{id: issue_id, identifier: "MT-EXTERNAL", state: "In Progress", dispatchable: true}
 
     orchestrator = start_supervised!({Orchestrator, name: Module.concat(__MODULE__, :ExternalStallOrchestrator)})
-    wait_for_snapshot(orchestrator, fn snapshot -> is_integer(snapshot.polling.next_poll_in_ms) and snapshot.polling.next_poll_in_ms > 1_000 end, 2_000)
+    poll_scheduled? = fn %{polling: %{next_poll_in_ms: ms}} -> is_integer(ms) and ms > 1_000 end
+    wait_for_snapshot(orchestrator, poll_scheduled?, 2_000)
 
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
     stale_at = DateTime.add(DateTime.utc_now(), -5, :second)
