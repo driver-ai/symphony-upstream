@@ -5,7 +5,7 @@ defmodule SymphonyElixir.CoreTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_kind: "memory",
       tracker_api_token: nil,
-      tracker_project_slug: nil,
+      tracker_delegate: nil,
       poll_interval_ms: nil,
       tracker_active_states: nil,
       tracker_terminal_states: nil,
@@ -41,27 +41,27 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_api_token: "token",
-      tracker_project_slug: nil
+      tracker_delegate: nil
     )
 
-    assert {:error, :missing_linear_project_slug} = Config.validate!()
+    assert {:error, :missing_linear_delegate} = Config.validate!()
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_api_token: "   ",
-      tracker_project_slug: "project"
+      tracker_delegate: "test-delegate"
     )
 
     assert {:error, :missing_linear_api_token} = Config.validate!()
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_api_token: "token",
-      tracker_project_slug: ""
+      tracker_delegate: ""
     )
 
-    assert {:error, :missing_linear_project_slug} = Config.validate!()
+    assert {:error, :missing_linear_delegate} = Config.validate!()
 
     write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_project_slug: "project",
+      tracker_delegate: "test-delegate",
       codex_command: ""
     )
 
@@ -101,14 +101,9 @@ defmodule SymphonyElixir.CoreTest do
     assert {:error, {:unsupported_tracker_kind, "123"}} = Config.validate!()
   end
 
-  test "current WORKFLOW.md file is valid and complete" do
+  test "bundled WORKFLOW.md provides a Linear prompt and hooks" do
     original_workflow_path = Workflow.workflow_file_path()
-    previous_linear_api_key = System.get_env("LINEAR_API_KEY")
-
     on_exit(fn -> Workflow.set_workflow_file_path(original_workflow_path) end)
-    on_exit(fn -> restore_env("LINEAR_API_KEY", previous_linear_api_key) end)
-
-    System.put_env("LINEAR_API_KEY", "test-linear-api-key")
     Workflow.clear_workflow_file_path()
 
     assert {:ok, %{config: config, prompt: prompt}} = Workflow.load()
@@ -117,7 +112,6 @@ defmodule SymphonyElixir.CoreTest do
     tracker = Map.get(config, "tracker", %{})
     assert is_map(tracker)
     assert Map.get(tracker, "kind") == "linear"
-    assert is_binary(get_in(tracker, ["provider", "project_slug"]))
     assert is_list(Map.get(tracker, "active_states"))
     assert is_list(Map.get(tracker, "terminal_states"))
 
@@ -129,8 +123,6 @@ defmodule SymphonyElixir.CoreTest do
     assert Map.get(hooks, "before_remove") =~ "cd elixir && mise exec -- mix workspace.before_remove"
 
     assert String.trim(prompt) != ""
-    assert is_binary(Config.workflow_prompt())
-    assert Config.workflow_prompt() == prompt
   end
 
   test "linear api token resolves from LINEAR_API_KEY env var" do
@@ -142,29 +134,12 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_api_token: nil,
-      tracker_project_slug: "project",
+      tracker_delegate: "test-delegate",
       codex_command: "/bin/sh app-server"
     )
 
     assert Config.settings!().tracker.api_key == env_api_key
-    assert Config.settings!().tracker.project_slug == ["project"]
-    assert :ok = Config.validate!()
-  end
-
-  test "linear project_slug accepts one slug or a list and always resolves to a list" do
-    write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_project_slug: "project",
-      codex_command: "/bin/sh app-server"
-    )
-
-    assert Config.settings!().tracker.project_slug == ["project"]
-
-    write_workflow_file!(Workflow.workflow_file_path(),
-      tracker_project_slug: ["first", " second ", "first", ""],
-      codex_command: "/bin/sh app-server"
-    )
-
-    assert Config.settings!().tracker.project_slug == ["first", "second"]
+    assert Config.settings!().tracker.delegate == "test-delegate"
     assert :ok = Config.validate!()
   end
 
@@ -177,7 +152,7 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_assignee: nil,
-      tracker_project_slug: "project",
+      tracker_delegate: "test-delegate",
       codex_command: "/bin/sh app-server"
     )
 
@@ -193,7 +168,6 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_delegate: nil,
-      tracker_project_slug: "project",
       codex_command: "/bin/sh app-server"
     )
 
@@ -315,12 +289,12 @@ defmodule SymphonyElixir.CoreTest do
 
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_api_token: "token",
-      tracker_project_slug: nil
+      tracker_delegate: nil
     )
 
     previous_trap_exit = Process.flag(:trap_exit, true)
 
-    assert {:error, :missing_linear_project_slug} =
+    assert {:error, :missing_linear_delegate} =
              Orchestrator.start_link(name: orchestrator_name)
 
     Process.flag(:trap_exit, previous_trap_exit)
@@ -355,10 +329,10 @@ defmodule SymphonyElixir.CoreTest do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_kind: "linear",
       tracker_api_token: "token",
-      tracker_project_slug: nil
+      tracker_delegate: nil
     )
 
-    assert {:error, :missing_linear_project_slug} = Config.validate!()
+    assert {:error, :missing_linear_delegate} = Config.validate!()
     assert Config.settings!().tracker.kind == "memory"
 
     Process.exit(original_orchestrator_pid, :kill)
@@ -1568,14 +1542,9 @@ defmodule SymphonyElixir.CoreTest do
     end
   end
 
-  test "in-repo WORKFLOW.md renders correctly" do
-    workflow_path = Workflow.workflow_file_path()
-    previous_linear_api_key = System.get_env("LINEAR_API_KEY")
-
-    on_exit(fn -> restore_env("LINEAR_API_KEY", previous_linear_api_key) end)
-
-    System.put_env("LINEAR_API_KEY", "test-linear-api-key")
-    Workflow.set_workflow_file_path(Path.expand("WORKFLOW.md", File.cwd!()))
+  test "the bundled prompt body renders with a valid workflow configuration" do
+    assert {:ok, %{prompt: template}} = Workflow.load(Path.expand("WORKFLOW.md", File.cwd!()))
+    write_workflow_file!(Workflow.workflow_file_path(), prompt: template)
 
     issue = %Issue{
       identifier: "MT-616",
@@ -1585,8 +1554,6 @@ defmodule SymphonyElixir.CoreTest do
       url: "https://example.org/issues/MT-616/use-rich-templates-for-workflowmd",
       labels: ["templating", "workflow"]
     }
-
-    on_exit(fn -> Workflow.set_workflow_file_path(workflow_path) end)
 
     prompt = PromptBuilder.build_prompt(issue, attempt: 2)
 
@@ -1603,6 +1570,18 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "Do not call `gh pr merge` directly"
     assert prompt =~ "Follow-up context:"
     assert prompt =~ "follow-up attempt #2"
+  end
+
+  test "prompt builder exposes the validated Symphony binding" do
+    fields = ~w(repository base branch harness model effort)
+    template = Enum.map_join(fields, " ", &"{{ issue.symphony.#{&1} }}")
+    write_workflow_file!(Workflow.workflow_file_path(), prompt: template)
+
+    issue = %Issue{
+      symphony: %{repository: "owner/repo", base: "main", branch: "work", harness: "codex", model: "gpt", effort: "high"}
+    }
+
+    assert PromptBuilder.build_prompt(issue) == "owner/repo main work codex gpt high"
   end
 
   test "prompt builder adds continuation guidance for retries" do

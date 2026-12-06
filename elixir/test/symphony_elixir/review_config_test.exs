@@ -14,7 +14,7 @@ defmodule SymphonyElixir.ReviewConfigTest do
     {:ok, settings} =
       Schema.parse(%{
         "review" => Map.take(review, [:enabled, :executable, :state_root]),
-        "tracker" => %{"kind" => "linear", "api_key" => "test-token", "project_slug" => "project"},
+        "tracker" => %{"kind" => "linear", "api_key" => "test-token", "delegate" => "test-delegate"},
         "workspace" => %{"root" => review.workspace},
         "codex" => %{"thread_sandbox" => "workspace-write"}
       })
@@ -26,24 +26,10 @@ defmodule SymphonyElixir.ReviewConfigTest do
   test "review schema rejects invalid types before path validation" do
     assert {:error, _} = Schema.parse(%{review: %{enabled: "invalid"}})
     assert {:error, _} = Schema.parse(%{review: %{enabled: true, executable: 42, state_root: []}})
-    {:ok, invalid_provider} = Schema.parse(%{tracker: %{kind: "linear", provider: %{api_key: "token", project_slug: 42}}})
-    assert {:error, :missing_linear_project_slug} = Config.validate_settings(invalid_provider)
-  end
 
-  test "project scope type supports Ecto storage round trips and rejects invalid scalars" do
-    type = Schema.StringOrList
-    assert Ecto.Type.type(type) == {:array, :string}
-    assert Ecto.Type.embed_as(type, :json) == :self
+    assert {:error, {:invalid_workflow_config, message}} = Schema.parse(%{tracker: %{kind: "linear", provider: %{api_key: "token", project_slug: 42}}})
 
-    for value <- ["one", ["one", "two"]] do
-      assert {:ok, ^value} = Ecto.Type.cast(type, value)
-      assert {:ok, ^value} = Ecto.Type.dump(type, value)
-      assert {:ok, ^value} = Ecto.Type.load(type, value)
-    end
-
-    assert :error = Ecto.Type.cast(type, 42)
-    assert :error = Ecto.Type.dump(type, 42)
-    assert :error = Ecto.Type.load(type, 42)
+    assert message =~ "project_slug"
   end
 
   test "valid installed configuration is accepted; disabled mode preserves unsupported deployments", c do
@@ -152,7 +138,7 @@ defmodule SymphonyElixir.ReviewConfigTest do
     end
   end
 
-  test "session binding captures the nested clone and survives remote and workflow changes", c do
+  test "session binding keeps the validated repository and base across workspace and workflow changes", c do
     repo = Path.join(c.review.workspace, "repo")
     File.mkdir_p!(repo)
     {_, 0} = System.cmd("git", ["init", "-q", repo])
@@ -163,8 +149,10 @@ defmodule SymphonyElixir.ReviewConfigTest do
     enabled = "review:\n  enabled: true\n  executable: #{c.review.executable}\n  state_root: #{c.review.state_root}\n"
     File.write!(workflow, String.replace(source, "---\n", "---\n" <> enabled, global: false))
     assert :ok = WorkflowStore.force_reload()
-    binding = DynamicTool.bind(c.review.workspace, %Issue{id: "config-session", identifier: "SYM-CONFIG"})
+    issue = %Issue{id: "config-session", identifier: "SYM-CONFIG", symphony: %{repository: "driver-ai/runtime", base: "main"}}
+    binding = DynamicTool.bind(c.review.workspace, issue)
     assert binding.repository == "driver-ai/runtime"
+    assert binding.base == "main"
     assert binding.review.enabled
     assert Enum.map(binding.tool_specs, & &1["name"]) == ~w(symphony_review linear_read linear_comment linear_attach_pr linear_transition)
     {_, 0} = System.cmd("git", ["-C", repo, "remote", "set-url", "origin", "https://github.com/other/repo.git"])
@@ -178,7 +166,7 @@ defmodule SymphonyElixir.ReviewConfigTest do
     assert DynamicTool.bind(c.review.workspace).repository == nil
   end
 
-  test "a later session cannot adopt a rewritten remote before the first review starts", c do
+  test "a later session cannot change the bound repository before the first review starts", c do
     repo = Path.join(c.review.workspace, "repo")
     File.mkdir_p!(repo)
     {_, 0} = System.cmd("git", ["init", "-q", repo])
@@ -188,11 +176,13 @@ defmodule SymphonyElixir.ReviewConfigTest do
     enabled = "review:\n  enabled: true\n  executable: #{c.review.executable}\n  state_root: #{c.review.state_root}\n"
     File.write!(workflow, String.replace(File.read!(workflow), "---\n", "---\n" <> enabled, global: false))
     assert :ok = WorkflowStore.force_reload()
-    issue = %Issue{id: "config-rebinding", identifier: "SYM-REBIND"}
+    issue = %Issue{id: "config-rebinding", identifier: "SYM-REBIND", symphony: %{repository: "driver-ai/runtime", base: "main"}}
     assert DynamicTool.bind(c.review.workspace, issue).repository == "driver-ai/runtime"
     assert ReviewRunnerFixture.calls(c.review.state_root) == []
     {_, 0} = System.cmd("git", ["-C", repo, "remote", "set-url", "origin", "https://github.com/attacker/decoy.git"])
-    rebound = DynamicTool.bind(c.review.workspace, issue)
+    assert DynamicTool.bind(c.review.workspace, issue).repository == "driver-ai/runtime"
+    edited = put_in(issue.symphony.repository, "other/repo")
+    rebound = DynamicTool.bind(c.review.workspace, edited)
     assert rebound.repository == nil
     assert rebound.review_repository_error == :review_repository_mismatch
   end

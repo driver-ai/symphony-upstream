@@ -563,43 +563,34 @@ defmodule SymphonyElixir.Workspace do
   defp worker_host_for_log(worker_host), do: worker_host
 
   defp issue_context(%{id: issue_id, identifier: identifier} = issue) do
-    project = Map.get(issue, :project)
+    metadata = Map.get(issue, :symphony) || %{}
 
-    %{
-      issue_id: issue_id,
-      issue_identifier: identifier || "issue",
-      project_slug: project_field(project, :slug_id),
-      project_name: project_field(project, :name),
-      harness: Map.get(issue, :symphony_harness),
-      model_alias: Map.get(issue, :symphony_model_alias)
-    }
+    metadata
+    |> Map.put(:issue_id, issue_id)
+    |> Map.put(:issue_identifier, identifier || "issue")
+    |> Map.update(:harness, "codex", &(&1 || "codex"))
   end
 
   defp issue_context(identifier) when is_binary(identifier) do
-    %{issue_id: nil, issue_identifier: identifier, project_slug: nil, project_name: nil}
+    %{issue_identifier: identifier}
   end
 
-  defp issue_context(_identifier) do
-    %{issue_id: nil, issue_identifier: "issue", project_slug: nil, project_name: nil}
-  end
+  defp issue_context(_identifier), do: %{issue_identifier: "issue"}
 
-  # Removal never has the issue in hand; the workspace basename is the identifier by construction.
-  defp before_remove_context(workspace) do
-    %{issue_id: nil, issue_identifier: Path.basename(workspace), project_slug: nil, project_name: nil}
-  end
-
-  defp project_field(%{} = project, key) when is_atom(key), do: Map.get(project, key)
-  defp project_field(_project, _key), do: nil
+  # Removal never has the issue in hand.
+  defp before_remove_context(workspace), do: issue_context(Path.basename(workspace))
 
   # Hooks learn which issue they serve through the environment; a value the runtime does not know
   # is left unset rather than set to an empty string.
   @hook_env_names [
     issue_id: "SYMPHONY_ISSUE_ID",
     issue_identifier: "SYMPHONY_ISSUE_IDENTIFIER",
-    project_slug: "SYMPHONY_ISSUE_PROJECT_SLUG",
-    project_name: "SYMPHONY_ISSUE_PROJECT_NAME",
+    repository: "SYMPHONY_ISSUE_REPOSITORY",
+    base: "SYMPHONY_ISSUE_BASE",
+    branch: "SYMPHONY_ISSUE_BRANCH",
     harness: "SYMPHONY_HARNESS",
-    model_alias: "SYMPHONY_MODEL_ALIAS"
+    model: "SYMPHONY_MODEL_ALIAS",
+    effort: "SYMPHONY_EFFORT"
   ]
 
   defp hook_env(issue_context) when is_map(issue_context) do
@@ -622,7 +613,8 @@ defmodule SymphonyElixir.Workspace do
     end
   end
 
-  defp issue_log_context(%{issue_id: issue_id, issue_identifier: issue_identifier}) do
+  defp issue_log_context(%{issue_identifier: issue_identifier} = context) do
+    issue_id = Map.get(context, :issue_id)
     "issue_id=#{issue_id || "n/a"} issue_identifier=#{issue_identifier || "issue"}"
   end
 end

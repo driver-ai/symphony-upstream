@@ -381,6 +381,8 @@ defmodule SymphonyElixir.Codex.AppServer do
   end
 
   defp start_turn(port, thread_id, prompt, issue, workspace, approval_policy, turn_sandbox_policy) do
+    metadata = Map.get(issue, :symphony) || %{}
+
     send_message(port, %{
       "method" => "turn/start",
       "id" => @turn_start_id,
@@ -395,7 +397,9 @@ defmodule SymphonyElixir.Codex.AppServer do
         "cwd" => workspace,
         "title" => "#{issue.identifier}: #{issue.title}",
         "approvalPolicy" => approval_policy,
-        "sandboxPolicy" => turn_sandbox_policy
+        "sandboxPolicy" => turn_sandbox_policy,
+        "model" => Map.get(metadata, :model),
+        "effort" => Map.get(metadata, :effort)
       }
     })
 

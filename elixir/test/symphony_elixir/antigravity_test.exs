@@ -50,103 +50,18 @@ defmodule SymphonyElixir.AntigravityTest do
     assert boolean_message =~ "external_sandbox_attested"
   end
 
-  test "model labels select the exact harness or return explicit routing errors" do
+  test "Antigravity routes only from metadata and enforces sandbox attestation" do
     config = %{command: "agy", external_sandbox_attested: false}
-    review_disabled = %{enabled: false}
-    issue = %Issue{labels: []}
-    assert {:ok, {:codex, nil}} = AgentRunner.harness_for_issue(issue, config, review_disabled)
-
-    for variant <- ~w(neon argon carbon hydrogen) do
-      issue = %Issue{labels: ["model:gemini-4-#{variant}"]}
-      expected_model = "runtime/gemini-4-#{variant}"
-
-      assert {:ok, {:antigravity, ^expected_model}} =
-               AgentRunner.harness_for_issue(issue, config, review_disabled)
-    end
-
-    assert {:error, {:antigravity_not_configured, "model:gemini-4-neon"}} =
-             AgentRunner.harness_for_issue(
-               %Issue{labels: ["model:gemini-4-neon"]},
-               nil,
-               review_disabled
-             )
-
-    assert {:error, {:ambiguous_model_labels, labels}} =
-             AgentRunner.harness_for_issue(
-               %Issue{labels: ["model:gemini-4-neon", "model:gemini-4-argon"]},
-               config,
-               review_disabled
-             )
-
-    assert length(labels) == 2
-
-    assert {:ok, {:codex, nil}} =
-             AgentRunner.harness_for_issue(
-               %Issue{labels: ["model:foo", "model:bar"]},
-               nil,
-               review_disabled
-             )
-  end
-
-  test "review-enabled Antigravity routing requires external sandbox attestation" do
+    review = %{enabled: true}
     issue = %Issue{labels: ["model:gemini-4-neon"]}
-    review = %{enabled: true}
+    assert {:ok, {:codex, nil}} = AgentRunner.harness_for_issue(issue, config, review)
 
-    assert {:error, :antigravity_external_sandbox_not_attested} =
-             AgentRunner.harness_for_issue(
-               issue,
-               %{command: "agy", external_sandbox_attested: false},
-               review
-             )
-
-    assert {:ok, {:antigravity, "runtime/gemini-4-neon"}} =
-             AgentRunner.harness_for_issue(
-               issue,
-               %{command: "agy", external_sandbox_attested: true},
-               review
-             )
-  end
-
-  test "antigravity default_model routes unlabeled issues to Antigravity while allowing model:codex opt-out" do
-    assert {:ok, settings} =
-             Schema.parse(%{
-               "antigravity" => %{
-                 "command" => "agy",
-                 "default_model" => "runtime/gemini-4-neon",
-                 "external_sandbox_attested" => true
-               }
-             })
-
-    assert settings.antigravity.default_model == "runtime/gemini-4-neon"
-
-    assert {:error, {:invalid_workflow_config, blank_message}} =
-             Schema.parse(%{"antigravity" => %{"command" => "agy", "default_model" => "  "}})
-
-    assert blank_message =~ "default_model"
-
-    config = %{
-      command: "agy",
-      default_model: "runtime/gemini-4-neon",
-      external_sandbox_attested: true
-    }
-
-    review = %{enabled: true}
-
-    assert {:ok, {:antigravity, "runtime/gemini-4-neon"}} =
-             AgentRunner.harness_for_issue(%Issue{labels: []}, config, review)
-
-    assert {:ok, {:codex, nil}} =
-             AgentRunner.harness_for_issue(%Issue{labels: ["model:codex"]}, config, review)
+    issue = %{issue | symphony: %{harness: "antigravity", model: "runtime/gemini-4-argon"}}
+    assert {:error, {:antigravity_not_configured, "antigravity"}} = AgentRunner.harness_for_issue(issue, nil, review)
+    assert {:error, :antigravity_external_sandbox_not_attested} = AgentRunner.harness_for_issue(issue, config, review)
 
     assert {:ok, {:antigravity, "runtime/gemini-4-argon"}} =
-             AgentRunner.harness_for_issue(%Issue{labels: ["model:gemini-4-argon"]}, config, review)
-
-    assert {:error, :antigravity_external_sandbox_not_attested} =
-             AgentRunner.harness_for_issue(
-               %Issue{labels: []},
-               %{command: "agy", default_model: "runtime/gemini-4-neon", external_sandbox_attested: false},
-               review
-             )
+             AgentRunner.harness_for_issue(issue, %{config | external_sandbox_attested: true}, review)
   end
 
   test "MCP bridge exposes bound tools and delegates calls through the supplied executor" do
@@ -309,7 +224,7 @@ defmodule SymphonyElixir.AntigravityTest do
       title: "Antigravity",
       description: "run",
       state: "In Progress",
-      labels: ["model:gemini-4-neon"],
+      symphony: %{harness: "antigravity", model: "runtime/gemini-4-neon"},
       dispatchable: true
     }
 
@@ -379,7 +294,7 @@ defmodule SymphonyElixir.AntigravityTest do
       identifier: "AGY-STOP",
       title: "Stop",
       state: "In Progress",
-      labels: ["model:gemini-4-neon"]
+      symphony: %{harness: "antigravity", model: "runtime/gemini-4-neon"}
     }
 
     task = Task.async(fn -> AgentRunner.run(issue) end)

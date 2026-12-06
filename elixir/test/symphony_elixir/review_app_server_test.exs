@@ -47,6 +47,7 @@ defmodule SymphonyElixir.ReviewAppServerTest do
       identifier: "SYM-WIRING",
       title: "Review tool wiring",
       description: "current plan",
+      symphony: %{repository: "driver-ai/runtime", base: "main"},
       state: "In Progress"
     }
 
@@ -112,6 +113,7 @@ defmodule SymphonyElixir.ReviewAppServerTest do
       assert request["execution"] == %{
                "workspace" => workspace,
                "repository" => "driver-ai/runtime",
+               "base" => "main",
                "thread_id" => "thread-real",
                "session_id" => "thread-real-turn-real"
              }

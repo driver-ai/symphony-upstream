@@ -126,23 +126,23 @@ Minimal example:
 tracker:
   kind: linear
   provider:
-    project_slug: "..."
+    delegate: me
 workspace:
   root: ~/code/workspaces
 hooks:
   after_create: |
-    git clone git@github.com:your-org/your-repo.git .
+    git clone --branch "$SYMPHONY_ISSUE_BASE" "https://github.com/$SYMPHONY_ISSUE_REPOSITORY.git" .
 agent:
   max_concurrent_agents: 10
   max_turns: 20
 codex:
   command: codex app-server
-# Optional opt-in harness for supported Gemini 4 issue labels.
+# Optional launcher for issues that select the antigravity harness.
 # antigravity:
 #   command: agy
 #   stall_timeout_ms: 300000
 #   external_sandbox_attested: false
-# Optional; local Linear workers only. Paths must be installed and outside worker-writable roots.
+# Configure the installed metadata validator. Review itself is optional.
 review:
   enabled: false
   executable: /opt/driver-symphony/review-run.py
@@ -159,7 +159,7 @@ Notes:
 - If a value is missing, defaults are used.
 - `tracker.kind` selects an adapter. Adapter-owned endpoint, scope, and auth settings belong under
   `tracker.provider`; the current Linear adapter still accepts the older flat `endpoint`,
-  `api_key`, `project_slug`, and `assignee` aliases for compatibility.
+  `api_key`, `assignee`, and `delegate` aliases. Linear rejects `project_slug`.
 - `tracker.required_labels` is optional. When set, an issue must have every
   configured label to dispatch or continue running. Label matching ignores
   case and surrounding whitespace. A blank configured label matches no issue.
@@ -184,10 +184,8 @@ Notes:
   by the Codex turn sandbox.
 - `agent.max_turns` caps how many back-to-back Codex turns Symphony will run in a single agent
   invocation when a turn completes normally but the issue is still in an active state. Default: `20`.
-- `antigravity` is optional. When configured, exactly one of `model:gemini-4-neon`,
-  `model:gemini-4-argon`, `model:gemini-4-carbon`, or `model:gemini-4-hydrogen` routes an issue to
-  `agy` with the corresponding `runtime/gemini-4-*` model. A supported Gemini label combined with
-  any other `model:*` label is rejected; unrelated model labels remain on the Codex path.
+- Set the validated `issue.symphony.harness` to `antigravity` and specify a model alias to use
+  the optional Antigravity launcher. An omitted harness selects Codex.
 - Antigravity uses persistent stream-JSON print mode and a per-session authenticated loopback MCP
   server for Symphony's bound tools. Tracker secret environment variables are removed from the
   child. Before/after hooks receive `SYMPHONY_HARNESS` and, for Antigravity,
@@ -216,8 +214,8 @@ Notes:
 - If a hook needs `mise exec` inside a freshly cloned workspace, trust the repo config and fetch
   the project dependencies in `hooks.after_create` before invoking `mise` later from other hooks.
 - Hooks read the issue they serve from `SYMPHONY_ISSUE_ID`, `SYMPHONY_ISSUE_IDENTIFIER`,
-  `SYMPHONY_ISSUE_PROJECT_SLUG`, and `SYMPHONY_ISSUE_PROJECT_NAME` (unset when unknown), so an
-  `after_create` hook can pick the repository to clone from the issue's Linear project.
+  and the validated metadata environment variables listed in the Linear adapter profile.
+  An `after_create` hook can use `SYMPHONY_ISSUE_REPOSITORY` to select the repository to clone.
   `hooks.before_remove` sees only `SYMPHONY_ISSUE_IDENTIFIER`.
 - For the Linear adapter, `tracker.provider.api_key` reads from `LINEAR_API_KEY` when unset or
   when value is `$LINEAR_API_KEY`. The legacy flat `tracker.api_key` alias behaves the same way.
@@ -251,11 +249,10 @@ codex:
 ### External workers
 
 Set `worker.command` to a trusted local Bash command to enable external harnesses on Linux.
-An issue with `harness:<name>` selects that harness. For an unlabeled harness, the runtime uses
-`worker.default_harness` when set and otherwise follows legacy model routing. Harness names
-match `^[a-z0-9][a-z0-9_-]{0,31}$`. One `model:<alias>` label overrides
-`worker.default_model`. When review is enabled, the operator must attest that the launcher
-enforces OS-level confinement by setting `worker.external_sandbox_attested: true`.
+Issues can select an external harness by name in the validated metadata. Harness names match
+`^[a-z0-9][a-z0-9_-]{0,31}$`. The metadata also supplies the model and effort. When review is
+enabled, the operator must attest that the launcher enforces OS-level confinement by setting
+`worker.external_sandbox_attested: true`.
 
 Each turn launches the command from the issue workspace and writes a newline-terminated JSON
 request to stdin. It includes `schema_version: 1`, `invocation_id`, `harness`, `model`
@@ -277,21 +274,21 @@ group termination to reach them.
 
 ### Linear adapter profile
 
-- Config: use `tracker.kind: linear` with `tracker.provider.endpoint` (default
-  `https://api.linear.app/graphql`), `api_key` (defaults to `LINEAR_API_KEY` and accepts
-  `$VAR`), required `project_slug` (one project slug ID or a list of them; the effective setting
-  is always a list of trimmed, non-blank, unique slugs, and an empty list fails validation),
-  optional `assignee` (a Linear user ID or `me`, defaulting to `LINEAR_ASSIGNEE`), and optional
-  `delegate` (same values, defaulting to `LINEAR_DELEGATE`). Linear sets an issue's delegate when
-  the issue is assigned to an agent and keeps `assignee` for the responsible person, so an agent
-  worker routes with `delegate: me`. The legacy flat `tracker.endpoint`, `api_key`, `project_slug`,
-  `assignee`, and `delegate` aliases remain supported. `required_labels`, `active_states`, and
-  `terminal_states` stay under `tracker`.
-- Scope and paging: candidate reads filter the configured project slugs (`slugId: {in: ...}`) and
-  requested state names, following Linear pages of 50. ID refreshes are also project-scoped and
-  batch up to 50 IDs. Empty state/ID lists return `{:ok, []}` without a Linear request. Each
-  issue's `project` (`id`, `name`, `slug_id`, `url`) is read alongside it so prompts and hooks can
-  tell which configured project an issue came from.
+- Config: use `tracker.kind: linear` with `tracker.provider.delegate` set to a Linear user ID
+  or `me` (defaults to `LINEAR_DELEGATE`). The endpoint defaults to
+  `https://api.linear.app/graphql` and the API key defaults to `LINEAR_API_KEY`.
+  An optional `assignee` (defaults to `LINEAR_ASSIGNEE`) narrows routing further. Required
+  labels and active and terminal states stay under `tracker`.
+- Scope and paging: candidate reads filter by delegate ID and requested states across the
+  Linear workspace, following pages of 50. ID refreshes batch up to 50 IDs and retain delegate
+  information so removal or reassignment stops active workers. Empty lists skip the API call.
+- Metadata: before dispatch, the runtime sends the issue description to
+  `review.executable --validate-metadata -`. The host validates the issue's `## Symphony` JSON
+  block and normalizes the repository, base, branch, harness, model, and effort. An invalid
+  description gets one rejection comment per hash. Editing the description triggers validation
+  again. The runtime retries host failures on later polls. Validated fields are available in templates under `issue.symphony` and in hooks through
+  `SYMPHONY_ISSUE_REPOSITORY`, `SYMPHONY_ISSUE_BASE`, `SYMPHONY_ISSUE_BRANCH`,
+  `SYMPHONY_HARNESS`, `SYMPHONY_MODEL_ALIAS`, and `SYMPHONY_EFFORT`.
 - Identity and normalization: `issue.id` is the Linear issue ID and `issue.native_ref` is currently
   `nil`. Records missing a nonblank ID, identifier, title, or state are dropped from candidate
   pages and fail ID refreshes. State keeps Linear's spelling; integer priorities are preserved and
@@ -304,12 +301,11 @@ group termination to reach them.
 - Tool (review disabled): the Linear adapter advertises `linear_graphql`, accepting either a raw query string or an
   object with nonblank `query` and optional object `variables`. Symphony executes it host-side
   with the session-bound endpoint/token and strips declared token environment variables from the
-  Codex child. `project_slug` scopes scheduler reads, not raw tool calls; the tool can access
-  whatever the configured Linear token can access.
+  Codex child. The tool can access whatever the configured Linear token can access.
 - Responsibility and errors: `linear_graphql` adds no idempotency key, retry, scope guard, or
   rate-limit policy, so workflows own idempotent mutations and handling provider errors. Read/config
-  failures use `{:error, :missing_linear_api_token}`, `{:error, :missing_linear_project_slug}`,
-  `{:error, :invalid_linear_endpoint}`, `{:error, :invalid_linear_assignee}`, `{:error, :invalid_linear_delegate}`,
+  failures use `{:error, :missing_linear_api_token}`, `{:error, :missing_linear_delegate}`,
+  `{:error, :invalid_linear_endpoint}`, `{:error, :invalid_linear_assignee}`,
   `{:error, :missing_linear_viewer_identity}`, `{:error, {:linear_api_status, status}}`,
   `{:error, {:linear_api_request, reason}}`, `{:error, {:linear_graphql_errors, errors}}`,
   `{:error, :linear_unknown_payload}`, or `{:error, :linear_missing_end_cursor}`. Tool results
@@ -317,7 +313,7 @@ group termination to reach them.
   arguments, missing auth, and transport failures return `"success" => false` with
   `{"error": {"message": ...}}`, while top-level GraphQL errors preserve the response body with
   `"success" => false`.
-  For portable reporting, map missing/invalid token, project, endpoint, assignee, or viewer errors
+  For portable reporting, map missing/invalid token, delegate, endpoint, assignee, or viewer errors
   to `tracker_config` or `tracker_auth`, request failures to `tracker_transport`, non-200 responses to
   `tracker_response` (`429` is `tracker_rate_limited`), GraphQL/unknown payload failures to
   `tracker_payload`, and missing cursors to `tracker_pagination`; logs and tool responses carry the

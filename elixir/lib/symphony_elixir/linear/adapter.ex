@@ -17,14 +17,11 @@ defmodule SymphonyElixir.Linear.Adapter do
       not present_string?(tracker_settings.api_key) ->
         {:error, :missing_linear_api_token}
 
-      not present_slugs?(tracker_settings.project_slug) ->
-        {:error, :missing_linear_project_slug}
+      not present_string?(tracker_settings.delegate) ->
+        {:error, :missing_linear_delegate}
 
       not is_nil(tracker_settings.assignee) and not present_string?(tracker_settings.assignee) ->
         {:error, :invalid_linear_assignee}
-
-      not is_nil(tracker_settings.delegate) and not present_string?(tracker_settings.delegate) ->
-        {:error, :invalid_linear_delegate}
 
       true ->
         :ok
@@ -57,8 +54,4 @@ defmodule SymphonyElixir.Linear.Adapter do
 
   defp present_string?(value) when is_binary(value), do: String.trim(value) != ""
   defp present_string?(_value), do: false
-
-  # Config stores `project_slug` as a list; the scope is usable only when it names at least one slug.
-  defp present_slugs?([_ | _] = slugs), do: Enum.all?(slugs, &present_string?/1)
-  defp present_slugs?(_slugs), do: false
 end

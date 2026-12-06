@@ -27,7 +27,8 @@ defmodule SymphonyElixir.Antigravity.Runner do
   @spec start_session(Path.t(), map(), String.t(), keyword()) :: {:ok, session()} | {:error, term()}
   def start_session(workspace, issue, model_alias, opts \\ []) do
     settings = Config.settings!().antigravity
-    binding = DynamicTool.bind(workspace, issue)
+    effort = get_in(Map.get(issue, :symphony) || %{}, [:effort])
+    binding = workspace |> DynamicTool.bind(issue) |> Map.put(:effort, effort)
     thread_id = "antigravity-" <> (:crypto.strong_rand_bytes(16) |> Base.url_encode64(padding: false))
     context = [issue: issue, workspace: workspace, thread_id: thread_id, session_id: thread_id]
 
@@ -111,7 +112,7 @@ defmodule SymphonyElixir.Antigravity.Runner do
           cd: String.to_charlist(workspace),
           env:
             Enum.map(secret_env, &{String.to_charlist(&1), false}) ++
-              [{~c"SYMPHONY_HARNESS", ~c"antigravity"}, {~c"SYMPHONY_MODEL_ALIAS", String.to_charlist(model_alias)}],
+              [{~c"SYMPHONY_HARNESS", ~c"antigravity"}, {~c"SYMPHONY_MODEL_ALIAS", String.to_charlist(model_alias)}, {~c"SYMPHONY_EFFORT", String.to_charlist(binding.effort || "")}],
           line: @line_bytes
         ])
 

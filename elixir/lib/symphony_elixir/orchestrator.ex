@@ -7,7 +7,8 @@ defmodule SymphonyElixir.Orchestrator do
   require Logger
   import Bitwise, only: [<<<: 2]
 
-  alias SymphonyElixir.{AgentRunner, Config, StatusDashboard, Tracker, Workspace}
+  alias SymphonyElixir.{AgentRunner, Config, IssueMetadata, StatusDashboard, Tracker, Workspace}
+  alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.Tracker.Issue
 
   @continuation_retry_delay_ms 1_000
@@ -37,6 +38,7 @@ defmodule SymphonyElixir.Orchestrator do
       running: %{},
       completed: MapSet.new(),
       claimed: MapSet.new(),
+      metadata_rejections: MapSet.new(),
       blocked: %{},
       retry_attempts: %{},
       codex_totals: nil,
@@ -276,8 +278,8 @@ defmodule SymphonyElixir.Orchestrator do
         Logger.error("Tracker API token missing in WORKFLOW.md")
         state
 
-      {:error, :missing_linear_project_slug} ->
-        Logger.error("Tracker project scope missing in WORKFLOW.md")
+      {:error, :missing_linear_delegate} ->
+        Logger.error("Tracker delegate missing in WORKFLOW.md")
         state
 
       {:error, :missing_tracker_kind} ->
@@ -440,9 +442,7 @@ defmodule SymphonyElixir.Orchestrator do
         terminate_running_issue(state, issue.id, true)
 
       !issue_routable?(issue) ->
-        Logger.info(
-          "Issue no longer routed to this worker: #{issue_context(issue)} project=#{inspect(issue_project_slug(issue))} assignee=#{inspect(issue.assignee_id)} delegate=#{inspect(issue.delegate_id)}; stopping active agent"
-        )
+        Logger.info("Issue no longer routed to this worker: #{issue_context(issue)} assignee=#{inspect(issue.assignee_id)} delegate=#{inspect(issue.delegate_id)}; stopping active agent")
 
         terminate_running_issue(state, issue.id, false)
 
@@ -477,9 +477,7 @@ defmodule SymphonyElixir.Orchestrator do
         release_issue_claim(state, issue.id)
 
       !issue_routable?(issue) ->
-        Logger.info(
-          "Blocked issue no longer routed to this worker: #{issue_context(issue)} project=#{inspect(issue_project_slug(issue))} assignee=#{inspect(issue.assignee_id)} delegate=#{inspect(issue.delegate_id)}; releasing block"
-        )
+        Logger.info("Blocked issue no longer routed to this worker: #{issue_context(issue)} assignee=#{inspect(issue.assignee_id)} delegate=#{inspect(issue.delegate_id)}; releasing block")
 
         release_issue_claim(state, issue.id)
 
@@ -553,7 +551,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp refresh_running_issue_state(%State{} = state, %Issue{} = issue) do
     case Map.get(state.running, issue.id) do
       %{issue: _} = running_entry ->
-        %{state | running: Map.put(state.running, issue.id, %{running_entry | issue: issue})}
+        %{state | running: Map.put(state.running, issue.id, %{running_entry | issue: %{issue | symphony: running_entry.issue.symphony}})}
 
       _ ->
         state
@@ -1037,15 +1035,56 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp do_dispatch_issue(%State{} = state, issue, attempt, preferred_worker_host) do
-    recipient = self()
+    marker = IssueMetadata.rejection_marker(issue.description)
+    key = {issue.id, marker}
 
+    if MapSet.member?(state.metadata_rejections, key) do
+      release_issue_claim(state, issue.id)
+    else
+      settings = Config.settings!()
+
+      case IssueMetadata.validate(issue, settings.review, required: settings.tracker.kind == "linear") do
+        {:ok, metadata} ->
+          dispatch_validated_issue(state, %{issue | symphony: metadata}, attempt, preferred_worker_host)
+
+        {:error, reason} ->
+          reject_issue_metadata(state, issue, key, marker, reason)
+
+        {:unavailable, reason} ->
+          Logger.warning("Metadata validator unavailable for #{issue_context(issue)}: #{inspect(reason)}")
+          release_issue_claim(state, issue.id)
+      end
+    end
+  end
+
+  defp dispatch_validated_issue(state, issue, attempt, preferred_worker_host) do
     case select_worker_host(state, preferred_worker_host) do
       :no_worker_capacity ->
         Logger.debug("No SSH worker slots available for #{issue_context(issue)} preferred_worker_host=#{inspect(preferred_worker_host)}")
         state
 
       worker_host ->
-        spawn_issue_on_worker_host(state, issue, attempt, recipient, worker_host)
+        spawn_issue_on_worker_host(state, issue, attempt, self(), worker_host)
+    end
+  end
+
+  defp reject_issue_metadata(state, issue, key, marker, reason) do
+    state = release_issue_claim(state, issue.id)
+
+    case post_metadata_rejection(issue, marker, reason) do
+      :ok ->
+        %{state | metadata_rejections: MapSet.put(state.metadata_rejections, key)}
+
+      {:error, error} ->
+        Logger.warning("Cannot record metadata rejection for #{issue_context(issue)}: #{inspect(error)}")
+        state
+    end
+  end
+
+  defp post_metadata_rejection(issue, marker, reason) do
+    case Config.settings!().tracker.kind do
+      "linear" -> Client.post_metadata_rejection(issue.id, marker, reason)
+      _ -> :ok
     end
   end
 
@@ -1464,9 +1503,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp issue_context(%Issue{id: issue_id, identifier: identifier}) do
     "issue_id=#{issue_id} issue_identifier=#{identifier}"
   end
-
-  defp issue_project_slug(%Issue{project: %{slug_id: slug_id}}), do: slug_id
-  defp issue_project_slug(%Issue{}), do: nil
 
   defp available_slots(%State{} = state) do
     max(

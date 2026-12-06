@@ -229,14 +229,20 @@ defmodule SymphonyElixir.Linear.AgentTool do
     end
   end
 
-  defp review_context(issue, opts),
-    do: %{
+  defp review_context(issue, opts) do
+    context = %{
       issue: issue,
       workspace: Keyword.fetch!(opts, :workspace),
       repository: Keyword.fetch!(opts, :repository),
       thread_id: Keyword.fetch!(opts, :thread_id),
       session_id: Keyword.fetch!(opts, :session_id)
     }
+
+    case opts[:base] do
+      nil -> context
+      base -> Map.put(context, :base, base)
+    end
+  end
 
   defp bound_issue_id(opts), do: opts[:issue].id
 

@@ -21,115 +21,38 @@ defmodule SymphonyElixir.AgentRunner do
     continue_with_issue?(issue, issue_state_fetcher)
   end
 
-  @antigravity_model_labels [
-    "model:gemini-4-neon",
-    "model:gemini-4-argon",
-    "model:gemini-4-carbon",
-    "model:gemini-4-hydrogen"
-  ]
-
-  @doc false
-  @spec harness_for_issue(Issue.t(), map() | nil, map()) ::
-          {:ok, {:codex, nil}} | {:ok, {:antigravity, String.t()}} | {:error, term()}
-  def harness_for_issue(
-        %Issue{} = issue,
-        antigravity_config \\ Config.settings!().antigravity,
-        review_config \\ Config.settings!().review
-      ) do
-    labels = model_labels(issue)
-    supported = Enum.filter(labels, &(&1 in @antigravity_model_labels))
-    default_model = antigravity_default_model(antigravity_config)
-
-    route_harness(labels, supported, default_model, antigravity_config, review_config)
-  end
-
   @doc false
   @spec harness_for_issue(Issue.t(), map() | nil, map(), map() | nil) ::
           {:ok, {:codex, nil} | {:antigravity, String.t()} | {:worker, {String.t(), String.t() | nil}}}
           | {:error, term()}
-  def harness_for_issue(%Issue{} = issue, antigravity_config, review_config, worker_config) do
-    case worker_route(issue, worker_config, review_config) do
-      :legacy -> harness_for_issue(issue, antigravity_config, review_config)
-      result -> result
+  def harness_for_issue(
+        %Issue{} = issue,
+        antigravity_config \\ Config.settings!().antigravity,
+        review_config \\ Config.settings!().review,
+        worker_config \\ nil
+      ) do
+    metadata = issue.symphony || %{}
+    model = Map.get(metadata, :model)
+
+    case Map.get(metadata, :harness) do
+      nil -> {:ok, {:codex, nil}}
+      "codex" -> {:ok, {:codex, nil}}
+      "antigravity" -> resolve_antigravity_harness(model, "antigravity", antigravity_config, review_config)
+      name -> resolve_worker(name, model, worker_config, review_config)
     end
   end
 
-  defp worker_route(issue, %{command: command} = config, review) when is_binary(command) do
-    harnesses =
-      issue
-      |> Issue.label_names()
-      |> Enum.map(&String.trim/1)
-      |> Enum.flat_map(fn
-        "harness:" <> name -> [name]
-        _ -> []
-      end)
-      |> Enum.uniq()
-
-    case harnesses do
-      [] -> resolve_worker(issue, Map.get(config, :default_harness), config, review)
-      [name] -> resolve_worker(issue, name, config, review)
-      names -> {:error, {:ambiguous_harness_labels, names}}
-    end
-  end
-
-  defp worker_route(_issue, _config, _review), do: :legacy
-
-  defp resolve_worker(_issue, nil, _config, _review), do: :legacy
-
-  defp resolve_worker(issue, name, config, review) do
+  defp resolve_worker(name, model, %{command: command} = config, review) when is_binary(command) do
     with true <- Worker.valid_harness?(name),
          :ok <- WorkerRunner.validate_sandbox(config, review) do
-      case Enum.uniq(model_labels(issue)) do
-        [] -> {:ok, {:worker, {name, Map.get(config, :default_model)}}}
-        ["model:"] -> {:error, :invalid_worker_model}
-        ["model:" <> model] -> {:ok, {:worker, {name, model}}}
-        labels -> {:error, {:ambiguous_model_labels, labels}}
-      end
+      {:ok, {:worker, {name, model}}}
     else
       false -> {:error, {:invalid_worker_harness, name}}
       error -> error
     end
   end
 
-  defp model_labels(issue) do
-    issue
-    |> Issue.label_names()
-    |> Enum.map(&(String.trim(&1) |> String.downcase()))
-    |> Enum.filter(&String.starts_with?(&1, "model:"))
-  end
-
-  defp antigravity_default_model(%{default_model: model}) when is_binary(model) do
-    case String.trim(model) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
-
-  defp antigravity_default_model(_config), do: nil
-
-  defp route_harness(["model:codex"], _supported, _default_model, _antigravity_config, _review_config),
-    do: {:ok, {:codex, nil}}
-
-  defp route_harness(labels, supported, default_model, _antigravity_config, _review_config)
-       when length(labels) > 1 and (supported != [] or not is_nil(default_model)),
-       do: {:error, {:ambiguous_model_labels, labels}}
-
-  defp route_harness(_labels, [label | _], _default_model, antigravity_config, review_config) do
-    resolve_antigravity_harness(
-      "runtime/" <> String.trim_leading(label, "model:"),
-      label,
-      antigravity_config,
-      review_config
-    )
-  end
-
-  defp route_harness([], [], default_model, antigravity_config, review_config)
-       when is_binary(default_model) do
-    resolve_antigravity_harness(default_model, default_model, antigravity_config, review_config)
-  end
-
-  defp route_harness(_labels, _supported, _default_model, _antigravity_config, _review_config),
-    do: {:ok, {:codex, nil}}
+  defp resolve_worker(name, _model, _config, _review), do: {:error, {:worker_not_configured, name}}
 
   defp resolve_antigravity_harness(_model_alias, requested, nil, _review_config),
     do: {:error, {:antigravity_not_configured, requested}}
@@ -141,6 +64,9 @@ defmodule SymphonyElixir.AgentRunner do
          %{enabled: true}
        ),
        do: {:error, :antigravity_external_sandbox_not_attested}
+
+  defp resolve_antigravity_harness(nil, _requested, _antigravity_config, _review_config),
+    do: {:error, :missing_antigravity_model}
 
   defp resolve_antigravity_harness(model_alias, _requested, _antigravity_config, _review_config),
     do: {:ok, {:antigravity, model_alias}}
@@ -183,7 +109,6 @@ defmodule SymphonyElixir.AgentRunner do
 
     with {:ok, harness} <- harness_for_issue(issue, settings.antigravity, settings.review, settings.worker),
          :ok <- validate_harness_host(harness, worker_host),
-         hook_issue = hook_issue(issue, harness),
          {:ok, workspace} <- Workspace.create_for_issue(issue, worker_host) do
       stop_grace_ms =
         case harness do
@@ -194,11 +119,11 @@ defmodule SymphonyElixir.AgentRunner do
       send_worker_runtime_info(codex_update_recipient, issue, worker_host, workspace, stop_grace_ms)
 
       try do
-        with :ok <- Workspace.run_before_run_hook(workspace, hook_issue, worker_host) do
+        with :ok <- Workspace.run_before_run_hook(workspace, issue, worker_host) do
           run_harness_turns(harness, workspace, issue, codex_update_recipient, opts, worker_host)
         end
       after
-        Workspace.run_after_run_hook(workspace, hook_issue, worker_host)
+        Workspace.run_after_run_hook(workspace, issue, worker_host)
       end
     end
   end
@@ -210,15 +135,6 @@ defmodule SymphonyElixir.AgentRunner do
     do: {:error, :external_remote_workers_not_supported}
 
   defp validate_harness_host(_harness, _host), do: :ok
-
-  defp hook_issue(issue, {:codex, nil}),
-    do: issue |> Map.from_struct() |> Map.put(:symphony_harness, "codex")
-
-  defp hook_issue(issue, {:antigravity, model}),
-    do: issue |> Map.from_struct() |> Map.merge(%{symphony_harness: "antigravity", symphony_model_alias: model})
-
-  defp hook_issue(issue, {:worker, {harness, model}}),
-    do: issue |> Map.from_struct() |> Map.merge(%{symphony_harness: harness, symphony_model_alias: model})
 
   defp codex_message_handler(recipient, issue) do
     fn message ->
@@ -366,7 +282,7 @@ defmodule SymphonyElixir.AgentRunner do
     case issue_state_fetcher.([issue_id]) do
       {:ok, [%Issue{} = refreshed_issue | _]} ->
         if active_issue_state?(refreshed_issue.state) and issue_routable?(refreshed_issue) do
-          {:continue, refreshed_issue}
+          {:continue, %{refreshed_issue | symphony: issue.symphony}}
         else
           {:done, refreshed_issue}
         end
