@@ -987,10 +987,12 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     on_exit(fn -> Process.exit(worker_pid, :kill) end)
 
     issue_id = "external-stall"
-    issue = %Issue{id: issue_id, identifier: "MT-EXTERNAL", state: "In Progress"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    issue = %Issue{id: issue_id, identifier: "MT-EXTERNAL", state: "In Progress", dispatchable: true}
 
     orchestrator = start_supervised!({Orchestrator, name: Module.concat(__MODULE__, :ExternalStallOrchestrator)})
+    wait_for_snapshot(orchestrator, fn snapshot -> is_integer(snapshot.polling.next_poll_in_ms) and snapshot.polling.next_poll_in_ms > 1_000 end, 2_000)
+
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
     stale_at = DateTime.add(DateTime.utc_now(), -5, :second)
 
     :sys.replace_state(orchestrator, fn state ->
@@ -1010,11 +1012,11 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     send(orchestrator, {:worker_runtime_info, issue_id, %{external_worker_stop_grace_ms: 5_000}})
     assert :sys.get_state(orchestrator).running[issue_id].external_worker_stop_grace_ms == 5_000
 
-    send(orchestrator, :tick)
-    refute_receive {:external_stop, _reason}, 300
+    send(orchestrator, :run_poll_cycle)
+    refute Map.has_key?(:sys.get_state(orchestrator).running[issue_id], :stopping)
 
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | state: "In Review"}])
-    send(orchestrator, :tick)
+    send(orchestrator, :run_poll_cycle)
 
     assert_receive {:external_stop, :issue_inactive}, 2_000
     timer = :sys.get_state(orchestrator).running[issue_id].stopping.timer
